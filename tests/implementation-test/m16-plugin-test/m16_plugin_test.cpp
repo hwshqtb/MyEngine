@@ -6,7 +6,7 @@
 // against real cross-module code:
 //  1. load() resolves both entry points and instance() is non-null;
 //  2. the metadata carries the plugin's keys;
-//  3. cast<IGreeter>() yields the interface and its virtual calls reach the plugin's implementation;
+//  3. cast<igreeter_t>() yields the interface and its virtual calls reach the plugin's implementation;
 //  4. an any_t built INSIDE the plugin shares its meta_type_t id with one built in the host: the
 //     one-registry proof that motivates the shared-library configuration;
 //  5. an unknown IID is a miss (cast null, implements false);
@@ -122,23 +122,23 @@ int main(int argc, char** argv) {
     CHECK(loader.metadata().find("key=demo") != std::string_view::npos);
 
     // -----------------------------------------------------------------------
-    // (3) Interface conversion: cast<IGreeter> lands on the plugin's IGreeter sub-object, and the
+    // (3) Interface conversion: cast<igreeter_t> lands on the plugin's igreeter_t sub-object, and the
     //     virtual calls execute the plugin's own implementation.
     // -----------------------------------------------------------------------
     void* raw_greeter = instance->meta_object()->cast(instance, demo_plugin_iid);
     CHECK(raw_greeter != nullptr);
-    IGreeter* greeter = static_cast<IGreeter*>(raw_greeter);
+    igreeter_t* greeter = static_cast<igreeter_t*>(raw_greeter);
     if (greeter != nullptr) {
-        // cast<IGreeter> reads IGreeter's make_interface annotation and must agree with the IID row
+        // cast<igreeter_t> reads igreeter_t's make_interface annotation and must agree with the IID row
         // (both come from demo_interface.h, so drift would fail here).
-        CHECK(cast<IGreeter>(instance) == greeter);
-        CHECK(greeter->magic() == IGreeter::magic_number);
+        CHECK(cast<igreeter_t>(instance) == greeter);
+        CHECK(greeter->magic() == igreeter_t::magic_number);
         CHECK(greeter->greet() == demo_plugin_greeting);
         // init_count() is the identity probe: only the plugin's own DLL keeps this counter.
         CHECK(greeter->init_count() == 1);
         CHECK(instance->meta_object()->implements(demo_plugin_iid));
         CHECK(instance->meta_object()->interface_count() == 1);
-        CHECK(instance->meta_object()->class_name() == "demo_plugin_object");
+        CHECK(instance->meta_object()->class_name() == "demo_plugin_object_t");
         CHECK(instance->inherits("object_t"));
     }
 

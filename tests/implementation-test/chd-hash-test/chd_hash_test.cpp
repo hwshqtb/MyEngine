@@ -266,7 +266,7 @@ bool determinism(const std::vector<std::string>& keys) {
 }
 
 /// N=500 hostile list: a long shared prefix, keys differing in one or two characters near the end —
-/// the shape where 8-bit seeds and a 1.0 load factor used to be expected to break down.
+/// the shape where 8-bit seeds and a 1.0 load factor are expected to break down.
 std::vector<std::string> hostile_prefix_shared() {
     std::vector<std::string> keys;
     const std::string prefix(64, 'a');

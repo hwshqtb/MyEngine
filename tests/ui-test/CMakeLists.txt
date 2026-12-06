@@ -4,7 +4,7 @@
 #
 # Everything runs offscreen through image_t plus a recording paint engine, exactly like the gui tests,
 # so this needs no window, no display and no video subsystem. examples/ui_demo covers the real
-# window host (widget_window_t).
+# window host (widget_world_t).
 add_executable(ui_test ui_test.cpp)
 target_link_libraries(ui_test PRIVATE ui)
 add_test(NAME ui_test COMMAND ui_test)
@@ -15,18 +15,18 @@ add_executable(ui_layout_test layout_test.cpp)
 target_link_libraries(ui_layout_test PRIVATE ui)
 add_test(NAME ui_layout_test COMMAND ui_layout_test)
 
-# I1: ui::context_t, the immediate host — the object_name cache, the click state machine through the
-# User property, the claiming rule (previous-frame rectangles, topmost wins), collect(), and the
-# switchability proof (one control implementation, two hosts). Offscreen, like the other ui tests.
+# I1: ui::im_host_t, the immediate host — the object_name cache, the click state machine through the
+# read-only USER property, the claiming rule (previous-frame rectangles, topmost wins), collect(), and
+# the switchability proof (one control implementation, two hosts). Offscreen, like the other ui tests.
 add_executable(ui_context_test context_test.cpp)
 target_link_libraries(ui_context_test PRIVATE ui)
 add_test(NAME ui_context_test COMMAND ui_context_test)
 
-# W3: ui::input_router_t, the retained host's event routing — hit testing and bubbling, the implicit
-# grab, keyboard focus and the Tab chain, key delivery, and the consumption rule that arbitrates with
-# the immediate host. The router is a plain class, so this is headless like the other ui tests; the
-# window adapter (widget_window_t's native event filter) is exercised by examples/ui_demo.
-add_executable(ui_router_test input_router_test.cpp)
+# W3: ui::world_t, the retained tree's input session — hit testing and bubbling, the implicit grab,
+# keyboard focus and the Tab chain, key delivery, the two focus APIs, and the consumption rule that
+# arbitrates with the immediate host. A world with no window is a plain object, so this is headless
+# like the other ui tests; the window adapter (widget_world_t) is exercised by examples/ui_demo.
+add_executable(ui_router_test world_session_test.cpp)
 target_link_libraries(ui_router_test PRIVATE ui)
 add_test(NAME ui_router_test COMMAND ui_router_test)
 
@@ -44,8 +44,9 @@ add_executable(ui_scroll_test scroll_test.cpp)
 target_link_libraries(ui_scroll_test PRIVATE ui)
 add_test(NAME ui_scroll_test COMMAND ui_scroll_test)
 
-# M3b: the unified setter/User-event rule (signals are state notifications, the User property is the
-# frame's user-action result), the shared orientation_enum, and the two containers — group_box_t
+# M3b: the unified setter/USER-event rule (signals are state notifications; a writable USER property
+# is the control's carried state, a read-only one is the frame's command result), the shared
+# orientation_enum, and the two containers — group_box_t
 # (content-area layout + title) and tab_widget_t (tab bar hit test, page ownership/visibility).
 add_executable(ui_containers_test containers_test.cpp)
 target_link_libraries(ui_containers_test PRIVATE ui)
@@ -141,7 +142,7 @@ target_link_libraries(ui_item_model_test PRIVATE ui)
 add_test(NAME ui_item_model_test COMMAND ui_item_model_test)
 
 # The REAL host path of the item views: SDL events pushed into SDL's queue -> window_t's native
-# filter -> input_state_t -> widget_window_t's router filter -> input_router_t::dispatch -> the view,
+# filter -> input_state_t -> widget_world_t's dispatch_input -> world_t's session -> the view,
 # and the frame as window_t::draw_frame paints it (one pass per damaged rectangle). The pixels come
 # from a mirror of the window's own passes. Needs a real window, so it runs under SDL's dummy video
 # driver (still offscreen); the first frame, the mirrored passes and the scroll sink are the host's,
@@ -205,11 +206,12 @@ add_executable(ui_im_parts_test im_parts_test.cpp)
 target_link_libraries(ui_im_parts_test PRIVATE ui)
 add_test(NAME ui_im_parts_test COMMAND ui_im_parts_test)
 
-# State outlives the object: im_state_store_t snapshots the control's own writable non-User
-# properties, im_object_pool_t only reuses objects, and im_host_t writes the state back every pass.
+# State outlives the object: im_state_store_t snapshots the control's own writable USER property,
+# im_object_pool_t only reuses objects, and im_host_t writes the state back every pass.
 # The tests pin (1) text/checked restored after the object is collected, (2) reuse on/off producing
-# identical pixels/state/signals, (3) the snapshot boundary (base properties, geometry and the User
-# property stay out), and (4) a type change discarding the old snapshot. Offscreen.
+# identical pixels/state/signals, (3) the snapshot boundary (base properties and geometry stay out;
+# a read-only USER property has no state to restore), and (4) a type change discarding the old
+# snapshot. Offscreen.
 add_executable(ui_im_state_test im_state_test.cpp)
 target_link_libraries(ui_im_state_test PRIVATE ui)
 add_test(NAME ui_im_state_test COMMAND ui_im_state_test)

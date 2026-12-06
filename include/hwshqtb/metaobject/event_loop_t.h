@@ -6,7 +6,7 @@
 
 #include "object_t.h"
 #include "event_t.h"
-#include "event_dispatcher.h"
+#include "event_dispatcher_t.h"
 #include "export.h"
 
 #include <atomic>
@@ -22,14 +22,14 @@ namespace hwshqtb::metaobject {
     ///
     /// @par Pump policies
     /// exec() takes a loop_pump_enum: @c system_and_posted (the default, used by core_application::exec())
-    /// pumps native platform messages through @c event_dispatcher::process_events() and also honours a
+    /// pumps native platform messages through @c event_dispatcher_t::process_events() and also honours a
     /// system quit request; @c posted_only (used by thread_t::exec()) drains the calling thread's
     /// posting queue and sleeps while it is empty, because the native pump belongs to the main thread.
     /// A cross-thread post wakes that idle sleep at once; the 1 ms timeout is only the backstop. Both
     /// policies share the loop level, the exit code and exit()/quit().
     ///
     /// @par Phases
-    /// set_phase() installs an event_phase_t: exec() then calls event_dispatcher::process_phase()
+    /// set_phase() installs an event_phase_t: exec() then calls event_dispatcher_t::process_phase()
     /// once per iteration instead of process_events(). std::nullopt restores the event-by-event
     /// behaviour. A @c posted_only loop ignores the policy, because a phase pumps native messages
     /// and that pump belongs to the main thread.
@@ -52,7 +52,7 @@ namespace hwshqtb::metaobject {
     ///
     /// @warning Emitting a signal on a BlockingQueued connection from the same thread always
     ///          deadlocks (same as Qt).
-    /// @sa event_dispatcher
+    /// @sa event_dispatcher_t
     /// @sa loop_pump_enum
     class HWSHQTB_EXPORT event_loop_t: public object_t {
         OBJECT
@@ -74,7 +74,7 @@ namespace hwshqtb::metaobject {
         /// @brief Keep processing events for up to @p maximum_time milliseconds.
         /// @param flags Event-processing flags.
         /// @param maximum_time Maximum processing time in milliseconds.
-        /// @note When a phase is installed, the loop calls event_dispatcher::process_phase() per
+        /// @note When a phase is installed, the loop calls event_dispatcher_t::process_phase() per
         ///       iteration instead of process_events(); a nested call inherits the same policy.
         void process_events(process_events_type_t flags, int maximum_time);
 
@@ -121,10 +121,19 @@ namespace hwshqtb::metaobject {
         /// @note thread_t::quit() and core_application::quit() both forward here.
         void quit();
 
-        /// @brief Event handling: a Quit event requests the loop to stop.
-        /// @param event The event.
+        /// @brief Event handling: dispatch a Quit request to quit_event(), everything else to the base.
+        /// @param event The event; may be nullptr.
         /// @return true if handled; otherwise the base class handles it.
         bool event(event_t* event) override;
+
+    protected:
+        /// @brief Quit request handler: leave the loop and accept the event.
+        /// @param event The quit request.
+        /// @note This is the handler of quit_event_t. A subclass that needs its own teardown overrides
+        ///       it and calls this implementation through.
+        /// @note Hidden from the meta-info: an internal tree hook, not scriptable API.
+        [[= make_hidden()]]
+        virtual void quit_event(quit_event_t* event);
 
     private:
         friend class thread_t;
@@ -155,10 +164,10 @@ namespace hwshqtb::metaobject {
 
         /// @brief The dispatcher of the thread running the loop, set by run_exec().
         ///
-        /// exit() is callable from another thread, so it cannot use event_dispatcher::instance()
+        /// exit() is callable from another thread, so it cannot use event_dispatcher_t::instance()
         /// (that would answer the CALLER's dispatcher). Dispatchers are never destroyed, so the
         /// pointer stays valid for the object's lifetime.
-        std::atomic<event_dispatcher*> _dispatcher{ nullptr };
+        std::atomic<event_dispatcher_t*> _dispatcher{ nullptr };
 
         /// @brief The phase policy; std::nullopt means event-by-event mode.
         /// @note Set before exec() from the loop's own thread; exec() snapshots it when it starts.

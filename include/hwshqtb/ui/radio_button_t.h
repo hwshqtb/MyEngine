@@ -27,18 +27,18 @@ namespace hwshqtb::ui {
     ///  1. Automatic (Qt's autoExclusive, on by default): the radio buttons sharing one object parent
     ///     are mutually exclusive. Selecting one clears every sibling that is also automatic (its own
     ///     auto_exclusive() is true and it belongs to no group) and each cleared sibling emits
-    ///     toggled(false) — the state is never changed silently. set_auto_exclusive(false) opts a
-    ///     button out.
+    ///     checked_changed(false) — the state is never changed silently. set_auto_exclusive(false)
+    ///     opts a button out.
     ///  2. Explicit (radio_group_t): a group ties buttons that may live under DIFFERENT parents
     ///     together. A button in a group is constrained by the group only and takes no part in the
     ///     same-parent automatic exclusivity, so the explicit group always wins.
     ///
-    /// @par Persistent state versus the frame's event
-    /// checked is PERSISTENT and has a setter (set_checked()); toggled is the class's
-    /// property_trait_flag::USER property and is true only on the frame this control was selected by
-    /// the user. A button that a PEER cleared (or that an arrow key moved the selection to) changes
-    /// its checked state and emits toggled() but does not raise its own per-frame result: only the
-    /// driven control reports a frame event.
+    /// @par Persistent state and the USER property
+    /// checked is PERSISTENT state and has a setter (set_checked()); it is also the class's
+    /// property_trait_flag::USER property, so the immediate host's control() returns the checked
+    /// value and the host snapshots and restores it across passes (the property is writable).
+    /// checked_changed(bool) announces every real change, whatever its origin: a click, Space, an
+    /// arrow-key move, a peer clearing this button or set_checked().
     ///
     /// @par Selection rules
     ///  - a click inside (press and release) selects the button; clicking an ALREADY selected button
@@ -47,9 +47,8 @@ namespace hwshqtb::ui {
     ///  - Left/Up/Right/Down with the focus move the selection and the focus to the previous/next
     ///    automatic sibling (wrapping, child order); a button inside an explicit group has no
     ///    automatic siblings, so there the arrows fall through;
-    ///  - set_checked(true) makes the button checked and clears its exclusive peers, but is silent for
-    ///    the button itself (the caller owns the value — the frame's event comes from the user's
-    ///    action);
+    ///  - set_checked(true) makes the button checked and clears its exclusive peers, and announces
+    ///    the button's own change through checked_changed(true);
     ///  - a disabled button consumes nothing and never changes.
     ///
     /// @par Painting and size
@@ -81,21 +80,22 @@ namespace hwshqtb::ui {
         /// @param text The new label; it is copied.
         void set_text(std::string_view text);
 
-        /// @brief Whether the button is checked (the persistent state, not the frame's event).
-        /// @note The `checked` property; the writer is set_checked() and the notifier is toggled().
+        /// @brief Whether the button is checked.
+        /// @note The `checked` property; the writer is set_checked() and the notifier is
+        ///       checked_changed(). It carries the USER trait: the immediate host's control() returns
+        ///       this value, and a writable USER property is what the host snapshots across passes.
         /// @note Restoring writes through set_checked(), so an ON value also clears the exclusive
         ///       peers, exactly like any other checked write.
-        [[= ::hwshqtb::metaobject::make_property("checked", "set_checked", "toggled")]]
-        bool is_checked() const;
+        [[= ::hwshqtb::metaobject::make_property("checked", "set_checked", "checked_changed", "", ::hwshqtb::metaobject::property_trait_flag::USER)]]
+        bool checked() const;
 
-        /// @brief Set the PERSISTENT checked state and clear the exclusive peers when it turns on.
+        /// @brief Set the checked state and clear the exclusive peers when it turns on.
         /// @param checked The new state.
         /// @note Turning the button ON clears the peers it is exclusive with (each emits
-        ///       toggled(false)).
-        /// @note Emits toggled(checked) for this button when the value actually changes (a state
-        ///       notification, whatever its origin), and never raises a per-frame result: the User
-        ///       event belongs to the user's own action only. Turning it OFF clears only this button
-        ///       (a group may then have no checked member).
+        ///       checked_changed(false)).
+        /// @note Emits checked_changed(checked) for this button when the value actually changes (a
+        ///       state notification, whatever its origin). Turning it OFF clears only this button (a
+        ///       group may then have no checked member).
         void set_checked(bool checked);
 
         /// @brief Whether the same-parent automatic exclusivity is on (the default).
@@ -109,14 +109,6 @@ namespace hwshqtb::ui {
         /// @brief The explicit group this button belongs to, or nullptr.
         radio_group_t* group() const;
 
-        /// @brief Whether this frame selected the button.
-        /// @return true only on the frame a click, Space or an arrow-key move selected THIS button;
-        ///         false on every other frame.
-        /// @note The class's User property (property_trait_flag::USER): the immediate host's control()
-        ///       returns exactly this value.
-        [[= ::hwshqtb::metaobject::make_property("toggled", "", "toggled_changed", "", ::hwshqtb::metaobject::property_trait_flag::USER)]]
-        bool toggled() const;
-
         /// @brief The natural size: the indicator, the spacing and the text, plus the style's padding.
         /// @return {2 * TEXT_PADDING + INDICATOR_SIZE + INDICATOR_SPACING + text width,
         ///          max(LINE_HEIGHT, text height + 2 * TEXT_VERTICAL_PADDING)}.
@@ -127,11 +119,17 @@ namespace hwshqtb::ui {
         ///       below that overlaps the caption.
         ::hwshqtb::gui::extent_t minimum_size_hint() const override;
 
-        /// @brief Drive the selection state machine one frame.
-        /// @param in The input snapshot, in this widget's local coordinates (the host maps it).
-        /// @return true while the control owns the input: on the press, while held, on the release, and
-        ///         on a Space or arrow step while it holds the focus. Disabled: false.
-        bool interact(const ::hwshqtb::gui::interaction_t& in) override;
+        /// @brief Drive the pointer half of the selection state machine (press and release).
+        /// @param event The pointer step; event->pointer().position is in this control's coordinates.
+        /// @note The accept bit answers whether the control owns the input: on the press, while held,
+        ///       and on the release. A disabled control consumes nothing.
+        void device_event(::hwshqtb::gui::device_event_t* event) override;
+
+        /// @brief Drive the keyboard half of the selection state machine (Space and the arrows).
+        /// @param event The input step; event->input() carries the key payload.
+        /// @note The accept bit answers whether the control owns the input: on a Space press, and on
+        ///       an arrow press while it has an automatic group. A disabled control consumes nothing.
+        void input_event(::hwshqtb::gui::input_event_t* event) override;
 
         /// @brief Emitted when set_text() actually changes the label.
         /// @param text The new label.
@@ -139,11 +137,7 @@ namespace hwshqtb::ui {
 
         /// @brief Emitted when the checked state changes (by this button or by a peer clearing it).
         /// @param checked The new checked state.
-        SIGNAL(void toggled(bool checked) const)
-
-        /// @brief Emitted when the per-frame result toggled changes (true on this button's frame).
-        /// @param toggled The new value of the User property.
-        SIGNAL(void toggled_changed(bool toggled) const)
+        SIGNAL(void checked_changed(bool checked) const)
 
     protected:
         /// @brief Draw the indicator and the label through default_style().
@@ -152,12 +146,7 @@ namespace hwshqtb::ui {
         void paint_event(paint_event_t* event) override;
 
     private:
-        /// @brief Select the button and clear its exclusive peers.
-        /// @param raise_frame_event true for a user action on THIS button (the User property turns
-        ///        true); false for the arrow-key target, whose frame event belongs to no driven call.
-        void select(bool raise_frame_event);
-
-        /// @brief Clear the button because an exclusive peer was selected; emits toggled(false).
+        /// @brief Clear the button because an exclusive peer was selected; emits checked_changed(false).
         void uncheck_from_peer();
 
         /// @brief Clear the exclusive peers of a button that just became checked.
@@ -173,12 +162,13 @@ namespace hwshqtb::ui {
         std::string _text;
         /// @brief The persistent checked state.
         bool _checked = false;
-        /// @brief Whether the pointer was inside this control in the last interact().
+        /// @brief Whether the pointer was inside this control in the last device_event().
         bool _hovered = false;
-        /// @brief Whether a press inside is being held.
-        bool _pressed = false;
-        /// @brief Whether this frame selected the button (the User property).
-        bool _toggled = false;
+        /// @brief The press this control consumed is still held (its own down appearance).
+        /// @note The framework keeps no generic press state: press/release arrive as edges in the
+        ///       device_event_t, and the control derives its pressed feedback from the step it
+        ///       consumed.
+        bool _down = false;
         /// @brief Whether same-parent automatic exclusivity applies (on by default).
         bool _auto_exclusive = true;
 

@@ -15,6 +15,7 @@
 
 #include "hwshqtb/metaobject/object_pointer_t.h"
 #include "hwshqtb/metaobject/object_t.h"
+#include "hwshqtb/metaobject/string_view_key.hpp"
 #include "hwshqtb/ui/export.h"
 
 namespace hwshqtb::ui {
@@ -139,28 +140,10 @@ namespace hwshqtb::ui {
             std::uint64_t last_seen_pass = 0;
         };
 
-        /// @brief Transparent hash, so string_view lookups allocate no key.
-        struct key_hash_t {
-            using is_transparent = void;
-
-            /// @brief Hash one spelling of an id.
-            std::size_t operator()(std::string_view text) const noexcept {
-                return std::hash<std::string_view>{}(text);
-            }
-        };
-
-        /// @brief Transparent equality, so string_view lookups allocate no key.
-        struct key_equal_t {
-            using is_transparent = void;
-
-            /// @brief Compare two spellings of an id.
-            bool operator()(std::string_view left, std::string_view right) const noexcept {
-                return left == right;
-            }
-        };
-
         /// @brief id -> entry.
-        std::unordered_map<std::string, entry_t, key_hash_t, key_equal_t> _entries;
+        std::unordered_map<std::string, entry_t, ::hwshqtb::metaobject::string_view_hash_t,
+                           ::hwshqtb::metaobject::string_view_equal_t>
+            _entries;
     };
 }
 

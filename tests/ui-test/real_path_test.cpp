@@ -1,10 +1,11 @@
 // The REAL path of the retained host: SDL events -> window_t's native filter -> input_state_t ->
-// widget_window_t's filter -> input_router_t::dispatch -> the item's interact(), and the frame:
+// widget_world_t's step filter -> world_t::dispatch_input -> the item's device_event(), and the frame:
 // window_t::draw_frame() calling paint_event() once per damaged rectangle ->
-// widget_window_t::paint_event -> root->paint() -> the container -> list_view_t::paint().
+// widget_world_t's paint pass -> world_t's top-level dispatch -> widget_t::paint_event() on the
+// root and its item children, down to the row band that list_view_t paints.
 //
-// The sections below pin the two list_view defects that only show up here, and assert them on the
-// pixels a user sees:
+// The sections below pin the two list_view failure modes that only show up here, and assert them on
+// the pixels a user sees:
 //
 //  (1) a fast hover sweep between rows. The motions are pushed as REAL SDL_EVENT_MOUSE_MOTION
 //      events, one event-loop phase consumes them all (no repaint in between), and the single frame
@@ -48,13 +49,13 @@
 #include "hwshqtb/gui/region_t.h"
 #include "hwshqtb/metaobject/any_t.h"
 #include "hwshqtb/metaobject/core_application.h"
-#include "hwshqtb/metaobject/event_dispatcher.h"
+#include "hwshqtb/metaobject/event_dispatcher_t.h"
 #include "hwshqtb/ui/item_model_t.h"
 #include "hwshqtb/ui/list_view_t.h"
 #include "hwshqtb/ui/style_t.h"
 #include "hwshqtb/ui/table_view_t.h"
 #include "hwshqtb/ui/widget_t.h"
-#include "hwshqtb/ui/widget_window_t.h"
+#include "hwshqtb/ui/widget_world_t.h"
 
 using namespace hwshqtb::gui;
 using namespace hwshqtb::metaobject;
@@ -303,9 +304,9 @@ private:
 /// The host, with the tree's scroll request observed: it does its own work and the mirror replays the
 /// same pixel move. Overriding the host's event function replaces the old trick of REPLACING its scroll
 /// sink — the request channel is one object, so an observer forwards instead.
-class mirroring_host_t final: public widget_window_t {
+class mirroring_host_t final: public widget_world_t {
 public:
-    explicit mirroring_host_t(::hwshqtb::gui::window_t& window): widget_window_t(window) { }
+    explicit mirroring_host_t(::hwshqtb::gui::window_t& window): widget_world_t(window) { }
 
     /// @brief The mirror that replays the pixel move; not owned, null until adopt().
     pixel_screen_t* screen = nullptr;
@@ -313,13 +314,13 @@ public:
     bool event(::hwshqtb::metaobject::event_t* request) override {
         if (request != nullptr && request->type() == ::hwshqtb::metaobject::event_type_enum::UI_SCROLL) {
             const auto* const scroll = static_cast<const scroll_event_t*>(request);
-            const bool handled = widget_window_t::event(request);
+            const bool handled = widget_world_t::event(request);
             if (screen != nullptr && scroll->dy() != 0) {
                 screen->shift(scroll->area(), scroll->dy());
             }
             return handled;
         }
-        return widget_window_t::event(request);
+        return widget_world_t::event(request);
     }
 };
 
@@ -378,7 +379,9 @@ public:
 protected:
     void paint_event(paint_event_t* event) override {
         painter_t& painter = event->painter();
-        host.render(painter); // the real frame pass: the path under test
+        if (widget_t* const root = host.root_widget(); root != nullptr) {
+            paint_tree(*root, painter, region_t{ painter.clip_rect() }); // the real frame pass: the path under test
+        }
         const rect_t area = painter.clip_rect().intersected(rect_t{ point_t{}, size() });
         if (area.isEmpty() || _root == nullptr) {
             return;
@@ -397,22 +400,22 @@ protected:
         }
         mirror.set_clip(area);
         mirror.clear(area, color_t::white_color());
-        _root->render(mirror);
+        paint_tree(*_root, mirror, region_t{ mirror.clip_rect() });
         mirror.end();
         _screen.copy_rect(pass, area);
         ++_passes;
     }
 
-    void interact_event(interact_event_t* event) override {
-        host.interact(event->step());
+    void input_step(const interaction_t& step) override {
+        host.dispatch_input(step);
     }
 
-    void focus_out_event(focus_out_event_t*) override {
-        host.focus_lost();
+    void focus_out_event(focus_out_event_t* event) override {
+        (void)::hwshqtb::metaobject::core_application::send_event(&host, event);
     }
 
-    void leave_event(leave_event_t*) override {
-        host.pointer_left();
+    void leave_event(leave_event_t* event) override {
+        (void)::hwshqtb::metaobject::core_application::send_event(&host, event);
     }
 
 private:
@@ -429,7 +432,7 @@ image_t full_repaint(widget_t& root, extent_t size) {
     painter_t painter{ image };
     painter.begin();
     painter.clear(color_t::white_color());
-    root.render(painter);
+    paint_tree(root, painter, region_t{ painter.clip_rect() });
     painter.end();
     return image;
 }
@@ -450,7 +453,7 @@ int settle(window_t& window, int& painted, int maximum_phases = 64) {
     int phases = 0;
     for (; phases < maximum_phases; ++phases) {
         const bool dispatched =
-            event_dispatcher::instance().process_phase(process_events_type_flag::ALL_EVENTS, phase);
+            event_dispatcher_t::instance().process_phase(process_events_type_flag::ALL_EVENTS, phase);
         if (!dispatched) {
             break;
         }
@@ -518,8 +521,11 @@ point_t row_point(const list_view_t& list, int row, int offset) {
 /// @param list The list; its geometry must be in window coordinates already (a root-level list).
 rect_t viewport_in_window(const list_view_t& list) {
     int width = list.rect().width();
-    const item_t* const bar = list.item_count() > 0 ? list.item_at_index(0) : nullptr;
-    if (bar != nullptr && bar->is_visible()) {
+    const item_t* const bar_item = list.item_count() > 0 ? list.item_at_index(0) : nullptr;
+    const item2d_t* const bar = bar_item != nullptr && bar_item->is_item2d()
+        ? static_cast<const item2d_t*>(bar_item)
+        : nullptr;
+    if (bar != nullptr && bar->visible()) {
         width = std::max(0, bar->geometry().x());
     }
     return rect_t{ list.map_to_global(point_t{}), extent_t{ width, list.rect().height() } };
@@ -536,8 +542,11 @@ int row_under_pointer(const list_view_t& list, point_t window_point) {
     const point_t local = window_point - list.map_to_global(point_t{});
     // The bar owns the band on the right: a point there is over no row.
     int viewport_width = list.rect().width();
-    const item_t* const bar = list.item_count() > 0 ? list.item_at_index(0) : nullptr;
-    if (bar != nullptr && bar->is_visible()) {
+    const item_t* const bar_item = list.item_count() > 0 ? list.item_at_index(0) : nullptr;
+    const item2d_t* const bar = bar_item != nullptr && bar_item->is_item2d()
+        ? static_cast<const item2d_t*>(bar_item)
+        : nullptr;
+    if (bar != nullptr && bar->visible()) {
         viewport_width = std::max(0, bar->geometry().x());
     }
     if (local.x() < 0 || local.x() >= viewport_width || local.y() < 0
@@ -588,8 +597,11 @@ rect_t table_viewport_in_window(const table_view_t& table) {
     const point_t origin = table.map_to_global(point_t{});
     int width = table.rect().width();
     // The vertical bar is the table's first child; a visible one ends the viewport at its left edge.
-    const item_t* const bar = table.item_count() > 0 ? table.item_at_index(0) : nullptr;
-    if (bar != nullptr && bar->is_visible()) {
+    const item_t* const bar_item = table.item_count() > 0 ? table.item_at_index(0) : nullptr;
+    const item2d_t* const bar = bar_item != nullptr && bar_item->is_item2d()
+        ? static_cast<const item2d_t*>(bar_item)
+        : nullptr;
+    if (bar != nullptr && bar->visible()) {
         width = std::min(width, bar->geometry().x());
     }
     const int header = default_style().pixel_metric(pixel_metric_enum::TABLE_HEADER_HEIGHT);
@@ -738,7 +750,7 @@ int main(int argc, char** argv) {
             CHECK(window.screen().differences(reference) == 0);
             // The list really is on screen and its rows carry the row fill colour.
             CHECK(window.screen().pixel(sample_x, row_band_y(*list, 3, 0) + 8) == row_fill_color);
-            CHECK(!list->is_hovered());
+            CHECK(!list->hovered());
             CHECK(painted_hover_rows(window, *list).empty());
         }
 
@@ -750,7 +762,7 @@ int main(int argc, char** argv) {
             settle(window, painted);
             CHECK(painted == 1);
             CHECK(window.pending_damage().is_empty());
-            CHECK(list->is_hovered());
+            CHECK(list->hovered());
             check_frame(window, *root, *list, pointer_row_2, "rest on row 2");
         }
 
@@ -799,7 +811,7 @@ int main(int argc, char** argv) {
                 list->map_to_global(point_t{ 20, list->rect().height() + 4 });
             CHECK(push_mouse(window, SDL_EVENT_MOUSE_MOTION, below_list, false));
             settle(window, painted);
-            CHECK(!list->is_hovered());
+            CHECK(!list->hovered());
             CHECK(painted_hover_rows(window, *list).empty());
             check_frame(window, *root, *list, below_list, "pointer below the rows");
         }
@@ -929,7 +941,7 @@ int main(int argc, char** argv) {
             CHECK(push_mouse(window, SDL_EVENT_MOUSE_BUTTON_DOWN, pointer_row_8, true));
             CHECK(push_mouse(window, SDL_EVENT_MOUSE_BUTTON_UP, pointer_row_8, false));
             settle(window, painted);
-            CHECK(list->has_focus());
+            CHECK(list->focused());
             CHECK(list->current_row() == 8);
             check_frame(window, *root, *list, pointer_row_8, "click on row 8");
 

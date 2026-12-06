@@ -12,6 +12,7 @@
 
 #include "export.h"
 #include "plugin_loader_t.h"
+#include "string_view_key.hpp"
 
 namespace hwshqtb::metaobject {
     class object_t;
@@ -67,16 +68,6 @@ namespace hwshqtb::metaobject {
         object_t* create(std::string_view key);
 
     private:
-        /// @brief Heterogeneous key comparator: both sides collapse onto std::string_view, so a
-        ///        lookup with std::string_view needs no temporary std::string.
-        struct key_less_t {
-            using is_transparent = void;
-
-            bool operator()(std::string_view lhs, std::string_view rhs) const noexcept {
-                return lhs < rhs;
-            }
-        };
-
         /// @brief Scan one directory (called by scan()); never throws.
         /// @param directory The directory path as it was added.
         void scan_directory(const std::string& directory);
@@ -96,7 +87,7 @@ namespace hwshqtb::metaobject {
 
         /// @brief key -> loader index; ordered so that keys() is deterministic. The transparent
         ///        comparator lets find()/create() look up a std::string_view without allocating.
-        std::map<std::string, plugin_loader_t*, key_less_t> _index;
+        std::map<std::string, plugin_loader_t*, string_view_less_t> _index;
     };
 }
 

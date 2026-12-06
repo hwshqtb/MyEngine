@@ -7,7 +7,7 @@
 
 namespace hwshqtb::audio {
     /// @brief The SDL stream behind an audio_output_t.
-    struct audio_output_t::impl {
+    struct audio_output_t::impl_t {
         /// @brief The backend stream; nullptr when SDL refused to open it.
         SDL_AudioStream* stream = nullptr;
         /// @brief The backend's own queue capacity in bytes (SDL's default when not set).
@@ -25,7 +25,7 @@ namespace hwshqtb::audio {
         if (stream == nullptr) {
             return; // no driver, or the backend refused: stay a NULL output
         }
-        auto opened = std::make_unique<impl>();
+        auto opened = std::make_unique<impl_t>();
         opened->stream = stream;
         opened->capacity = SDL_GetAudioStreamQueued(stream);
         _impl = std::move(opened);

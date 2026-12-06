@@ -3,16 +3,16 @@
 #include "detail/surface.h"
 
 namespace hwshqtb::gui {
-    struct backing_store_t::impl {
+    struct backing_store_t::impl_t {
         /// @brief Wrap @p target without allocating anything: the first resize() creates the surface.
-        explicit impl(void* target): surface(extent_t{}, target) { }
+        explicit impl_t(void* target): surface(extent_t{}, target) { }
 
         /// @brief The bound surface: the persistent pixels, the render-target switch and the present.
         detail::sdl_bound_surface_t surface;
     };
 
     backing_store_t::backing_store_t(void* target):
-        _impl(std::make_unique<impl>(target)) { }
+        _impl(std::make_unique<impl_t>(target)) { }
 
     backing_store_t::~backing_store_t() = default;
 

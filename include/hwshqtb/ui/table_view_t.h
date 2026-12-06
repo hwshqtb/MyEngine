@@ -129,15 +129,15 @@ namespace hwshqtb::ui {
         ///       stay as they are, because the strip is not part of the content.
         widget_t* header_item() const noexcept;
 
-        /// @brief Drive the inherited input, and remember which column a press landed on.
-        /// @param in The input snapshot, in this view's local coordinates.
-        /// @return true when the view consumed the step.
+        /// @brief Drive the inherited pointer input, and remember which column a press landed on.
+        /// @param event The pointer step; event->pointer().position is in this view's coordinates.
+        /// @note The accept bit answers whether the view consumed the step.
         /// @note A press selects the ROW through the inherited logic; this override only records the
         ///       column of that press as the current one.
         /// @note A press inside the header strip is consumed without touching the current cell or the
         ///       selection and without taking the pointer, so the release that follows is not claimed
         ///       by the view.
-        bool interact(const ::hwshqtb::gui::interaction_t& in) override;
+        void device_event(::hwshqtb::gui::device_event_t* event) override;
 
         /// @brief Emitted when the user activates a cell with Return.
         /// @param row The current row.
@@ -157,9 +157,7 @@ namespace hwshqtb::ui {
                        ::hwshqtb::gui::rect_t rect) const override;
 
         /// @brief Repaint the titles after the model or the row grid changed.
-        /// @param event The content event (no payload: this view re-reads the model and the grid).
-        [[= ::hwshqtb::metaobject::make_hidden()]]
-        void content_change_event(content_change_event_t* event) override;
+        void content_changed() override;
 
         /// @brief Reserve the header band: the content is shown below it.
         /// @param body body_rect() for the current bars.
@@ -177,7 +175,7 @@ namespace hwshqtb::ui {
         /// @brief Handle Left/Right (move the current column) and Return (activate the cell).
         /// @param in The key step.
         /// @return true for those keys, false for every other key (the base's row navigation).
-        bool handle_extra_key(const ::hwshqtb::gui::interaction_t& in) override;
+        bool handle_extra_key(const ::hwshqtb::gui::input_t& in) override;
 
     private:
         /// @brief The private child item that paints the header strip.

@@ -75,14 +75,14 @@ META_OBJECT(meta_base_t);
 struct meta_test_t : object_t {
     OBJECT
 public:
-    /// The `bound` property's data member is wired to its own notifier by the class: the meta layer no
-    /// longer installs that subscription (M17 stage 2), and property_t::from() needs a notifier.
+    /// The `bound` property's data member is wired to its own notifier by the class:
+    /// property_t::from() needs a notifier.
     meta_test_t() {
         _bound_notifier =
             _bound_data.on_value_changed([this] { bound_changed(_bound_data.value().get<int>()); });
     }
 
-    enum struct Mode { None = 0, Fast = 1, Safe = 2 };
+    enum struct mode_enum { None = 0, Fast = 1, Safe = 2 };
 
     // Bare names, resolved by reflection. This one matches at the EXACT level: writer and notifier
     // take a `double` (the property type itself), the reseter takes no parameter.
@@ -113,7 +113,7 @@ public:
     int code_only() const { return 1; }
 
     [[= make_property("mode")]]
-    Mode mode() const { return Mode::Fast; }
+    mode_enum mode() const { return mode_enum::Fast; }
 
     int add(int a, int b) const { return a + b; }
 
@@ -227,7 +227,7 @@ META_OBJECT(zero_derived_t);
 // spelling. The exact level compares the types with the alias spelling
 // removed, so set_text(std::string) IS the exact match and wins over set_text(const std::string&) —
 // the pair must not be reported as ambiguous.
-struct overload_probe {
+struct overload_probe_t {
     GADGET
 
 public:
@@ -240,7 +240,7 @@ public:
 private:
     std::string _text;
 };
-META_OBJECT(overload_probe);
+META_OBJECT(overload_probe_t);
 
 // ---------------------------------------------------------------------------
 // Constructor collision: a bare accessor name that equals the CLASS name.
@@ -392,7 +392,7 @@ int main(int argc, char** argv) {
     CHECK(!ro.is_resettable());
     CHECK(!ro.is_notifiable());         // no notifier, so not bindable (value-derived rule)
     // ... and a property that cannot notify cannot be viewed at all: from() throws instead of handing
-    // out an invalid handle (the delete half of M17 stage 2).
+    // out an invalid handle.
     bool ro_threw = false;
     try {
         (void)property_t::from(*p, ro);
@@ -412,13 +412,13 @@ int main(int argc, char** argv) {
     CHECK(mode.is_valid());
     const meta_enum_t mode_enum = mode.enumerator();
     CHECK(mode_enum.is_valid());
-    CHECK(mode_enum.name() == "Mode");
+    CHECK(mode_enum.name() == "mode_enum");
     CHECK(mode_enum.scope() == "meta_test_t");
     CHECK(mode_enum.key_count() == 3);
     CHECK(mode_enum.is_flag());
 
     // (5) the type-based entry point agrees
-    const meta_enum_t by_type = meta_enum_t::from_type<meta_test_t>("Mode");
+    const meta_enum_t by_type = meta_enum_t::from_type<meta_test_t>("mode_enum");
     CHECK(by_type.is_valid());
     CHECK(by_type.name() == mode_enum.name());
     CHECK(by_type.scope() == mode_enum.scope());
@@ -492,8 +492,8 @@ int main(int argc, char** argv) {
     // B2: type() / read() resolve the SAME decayed key the registry holds. The property column keeps
     // the cvref spelling ("const <original>&") while the registry key is the bare name
     // ("<original>"), so resolved_type() must strip it exactly like the method path.
-    CHECK(sig_cref.type(*p).is_valid());
-    CHECK(sig_cref.type(*p).is<std::string>());
+    CHECK(sig_cref.type().is_valid());
+    CHECK(sig_cref.type().is<std::string>());
     CHECK(sig_cref.read(*p).is_initialized());
     CHECK(sig_cref.read(*p).get<std::string>().empty());
 
@@ -518,7 +518,7 @@ int main(int argc, char** argv) {
     // The rule's tie-break with alias sugar: set_text(std::string) is the EXACT match for a
     // std::string-returning getter (the alias spelling is removed before comparing, cv/ref is not),
     // so the by-value overload wins and the pair is not ambiguous.
-    const meta_property_t overload_text = overload_probe::static_meta_object.property("text");
+    const meta_property_t overload_text = overload_probe_t::static_meta_object.property("text");
     CHECK(overload_text.is_valid());
     CHECK(overload_text.is_writable());
     CHECK(overload_text.writer().signature() == "set_text(" + std_string_name + ")");

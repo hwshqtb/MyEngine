@@ -57,7 +57,7 @@
 #include <hwshqtb/metaobject/any_t.h>
 #include <hwshqtb/metaobject/basic_def.h>
 #include <hwshqtb/metaobject/core_application.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/log.h>
 #include <hwshqtb/metaobject/macros.h>
 #include <hwshqtb/metaobject/meta_object_t.h>
@@ -400,7 +400,7 @@ int main(int argc, char** argv) {
         CHECK(via_invoke.type() == posted_value.type());
 
         // Drain: the posted calls run now. `set` proves the body ran; `add` now has a slot to write.
-        event_dispatcher::instance().send_posted_events();
+        event_dispatcher_t::instance().send_posted_events();
         CHECK(obj.value == 42);
         CHECK(obj.set_calls == 3);     // (2)'s Direct call, (5)'s compile-time one, and this posted one
         CHECK(posted_value.get<int>() == 5);     // the event filled the variable we still hold
@@ -420,7 +420,7 @@ int main(int argc, char** argv) {
         CHECK(qout == -1);                 // the event holds the ADDRESS; nothing has run yet
         CHECK(obj.add_calls == adds_before);
         CHECK(g_records.empty());          // not a refusal any more: zero records
-        event_dispatcher::instance().send_posted_events();
+        event_dispatcher_t::instance().send_posted_events();
         CHECK(qout == 5);
         CHECK(obj.add_calls == adds_before + 1);
         CHECK(g_records.empty());
@@ -597,7 +597,7 @@ int main(int argc, char** argv) {
         CHECK(!queued.is_initialized());          // nothing has run yet
         CHECK(queued.type().is<int>());           // ... but the row's return type is declared
         CHECK(obj.add_calls == adds_before);      // posted, not run
-        event_dispatcher::instance().send_posted_events();
+        event_dispatcher_t::instance().send_posted_events();
         CHECK(queued.is_initialized());           // the event marked it once it wrote
         CHECK(held_int(queued) == 5);
         CHECK(obj.add_calls == adds_before + 1);  // the body ran exactly once, on the queue
@@ -625,7 +625,7 @@ int main(int argc, char** argv) {
         CHECK(meta.call(obj, "add", queued_out, connection_type_flag::QUEUED, args));
         CHECK(!queued_out.is_initialized());
         CHECK(obj.add_calls == adds_before_queued_out);        // posted, not run
-        event_dispatcher::instance().send_posted_events();
+        event_dispatcher_t::instance().send_posted_events();
         CHECK(queued_out.is_initialized());
         CHECK(held_int(queued_out) == 5);
         CHECK(obj.add_calls == adds_before_queued_out + 1);

@@ -43,8 +43,9 @@ namespace hwshqtb::ui {
     /// paints the visible band by asking the model for it. The row band itself is drawn by one
     /// private content item — a child that refers back to the view and paints the visible rows in
     /// content coordinates — so the scroll path moves the SOURCE RECTANGLE and never a row item.
-    /// Hover, press, capture and focus are the view ITEM's state; the selected set, the current row
-    /// and the scroll offset are view state.
+    /// Hover and focus are the view ITEM's state; the selected set, the current row and the scroll
+    /// offset are view state. The pressed row is view state as well — the press edge itself travels in
+    /// the device_event_t, and pointer delivery is the input session's.
     ///
     /// @par Virtualisation
     /// A paint pass asks the model only for the rows that intersect the destination, and scrolling
@@ -66,10 +67,11 @@ namespace hwshqtb::ui {
     ///
     /// @par What a subclass inherits
     /// The model reference and its five connections, set_model(), the row height, the current row,
-    /// the selection in both modes, scroll_to_row(), minimum_size_hint(), paint() and interact(),
+    /// the selection in both modes, scroll_to_row(), minimum_size_hint(), paint_event() and the two input
+    /// hooks (device_event() / input_event()),
     /// together with the three signals below. A subclass whose rows are derived rather than read also
-    /// gets the row-level handlers: visible_row_count(), reset_contents(), data_change_event(),
-    /// rows_change_event(), remap_rows() and the row_at()/row_rect() geometry. The viewport —
+    /// gets the row-level handlers: visible_row_count(), reset_contents(), data_event(),
+    /// rows_event(), remap_rows() and the row_at()/row_rect() geometry. The viewport —
     /// destination, bars, offsets and the scroll request — comes from scroll_view_t; a subclass never
     /// touches a scroll bar.
     class HWSHQTB_UI_EXPORT abstract_item_view_t: public scroll_view_t {
@@ -148,18 +150,16 @@ namespace hwshqtb::ui {
         ///       set_row_height() changes it. A view whose content needs a wider floor overrides this.
         ::hwshqtb::gui::extent_t minimum_size_hint() const override;
 
-        /// @brief Drive hovering, presses, the wheel and the keyboard.
-        /// @param in The input snapshot, in this view's local coordinates.
-        /// @return true when the view consumed the step.
-        bool interact(const ::hwshqtb::gui::interaction_t& in) override;
-
         /// @brief Event entry point: dispatch the row-level ui events (data / rows change) and defer
-        ///        everything else to item_t::event().
+        ///        everything else to widget_t::event().
         /// @param event The event; nullptr falls through to the base.
         /// @return true when a row-level event was dispatched; otherwise the base's answer.
         /// @note The model's signals build these two events and send them to the view, so the model
         ///       path and the handlers agree on one vocabulary; a subclass overrides the handlers,
         ///       never the connections.
+        /// @note The fall-through goes to widget_t (this view's nearest event() override), not to
+        ///       item2d_t: a PAINT event has to run the widget pass that draws the view and then
+        ///       dispatches the item children (the header, the scroll bars).
         bool event(::hwshqtb::metaobject::event_t* event) override;
 
         /// @brief Emitted when the current row actually changed.
@@ -175,6 +175,20 @@ namespace hwshqtb::ui {
         SIGNAL(void row_activated(int row) const)
 
     protected:
+
+        /// @brief Drive the device-plane step: hovering, presses and the pointer move.
+        /// @param event The pointer step; event->pointer().position is in this view's local
+        ///        coordinates.
+        /// @note The accept bit answers whether the view consumed the step. A key/text/wheel step is
+        ///       NOT this override's business: those arrive through input_event().
+        void device_event(::hwshqtb::gui::device_event_t* event) override;
+
+        /// @brief Drive the plane-less step: the keyboard and the wheel.
+        /// @param event The input step; event->input() carries the key/text/wheel payload.
+        /// @note The accept bit answers whether the view consumed the step. A pointer step is NOT
+        ///       this override's business: it arrives through device_event().
+        void input_event(::hwshqtb::gui::input_event_t* event) override;
+
         /// @brief Paint ONE row: the base draws the background states (selected / current /
         ///        hovered); a subclass adds its row content after calling it.
         /// @param painter The painter, in the row content's coordinates.
@@ -189,30 +203,32 @@ namespace hwshqtb::ui {
 
         /// @brief React to the view item's hover state having changed.
         /// @param event The event; event.hovered() is the new state.
-        /// @note The hover feedback belongs to one ROW, not to the whole item: the row rectangles are
-        ///       damaged by the input path, so this override does not mark the whole view.
+        /// @note Calls widget_t::hovered_event() (the state write, the signal and the repaint
+        ///       request) and then keeps the row bookkeeping: the hover feedback belongs to one ROW,
+        ///       not to the whole item, and an external clear has no interaction step to record the
+        ///       row, so this override drops the remembered row itself.
         [[= ::hwshqtb::metaobject::make_hidden()]]
-        void hover_event(hover_event_t* event) override;
+        void hovered_event(hovered_event_t* event) override;
 
-        /// @brief React to the content's extent or origin having changed for a non-input reason (a new
-        ///        model, a rows change, a new row height).
-        /// @note A subclass that paints decoration outside the content (a table's header) repaints it
-        ///       here; the default does nothing.
-        [[= ::hwshqtb::metaobject::make_hidden()]]
-        void content_change_event(content_change_event_t* event) override;
+        /// @brief The content's extent or origin changed for a non-input reason (a new model, a rows
+        ///        change, a new row height): a subclass that paints decoration outside the content (a
+        ///        table's header) refreshes it here.
+        /// @note A plain hook, not an event: this class calls it directly and it carries no payload,
+        ///       exactly like body_scrolled().
+        virtual void content_changed();
 
         /// @brief React to rows @p first..@p last of the model having changed their content.
         /// @param event The event; the range is inclusive and is clamped to the visible rows here.
         /// @note A subclass adds whatever else the row's content feeds (a tree's cached content width)
         ///       and keeps the per-row damage this one records.
         [[= ::hwshqtb::metaobject::make_hidden()]]
-        virtual void data_change_event(data_change_event_t* event);
+        virtual void data_event(data_event_t* event);
 
         /// @brief Re-derive the layout and clamp the row state after a row insert/remove.
         /// @note A subclass whose visible rows are DERIVED must rebuild them before calling this one,
         ///       so the clamp and the scroll ranges see the new row list.
         [[= ::hwshqtb::metaobject::make_hidden()]]
-        virtual void rows_change_event(rows_change_event_t* event);
+        virtual void rows_event(rows_event_t* event);
 
         /// @brief The content extent the vertical and horizontal ranges derive from.
         /// @return {content_width(), row_count * row_height()}: one row's full width and the height of
@@ -239,12 +255,12 @@ namespace hwshqtb::ui {
         bool horizontal_bar_needed(int viewport_width) const override;
 
         /// @brief Handle a key this view adds to, or takes over from, the base's row navigation.
-        /// @param in The key step; has_focus() and in.key_pressed already hold.
+        /// @param in The key step; focused() and in.key_pressed already hold.
         /// @return true when the view consumed the key, false to let the base handle it.
         /// @note Called BEFORE the base's own keys, so a subclass may claim one of them (a table takes
         ///       Return for cell_activated()) or add new ones (a table's Left/Right move the current
         ///       column). The base's row navigation is untouched for every key the override declines.
-        virtual bool handle_extra_key(const ::hwshqtb::gui::interaction_t& in);
+        virtual bool handle_extra_key(const ::hwshqtb::gui::input_t& in);
 
         /// @brief How many rows the view shows.
         /// @return The model's row count.
@@ -333,19 +349,26 @@ namespace hwshqtb::ui {
         void set_hover_row(int row);
 
         /// @brief Drive the keyboard (the view must hold the focus).
-        bool handle_key(const ::hwshqtb::gui::interaction_t& in);
+        bool handle_key(const ::hwshqtb::gui::input_t& in);
 
-        /// @brief Drive a press: select, take the pointer and remember the pressed row.
-        bool handle_press(const ::hwshqtb::gui::interaction_t& in);
+        /// @brief Drive a press: select and remember the pressed row.
+        /// @note The pointer delivery cursor is the input session's (the world's implicit grab covers
+        ///       press -> release), so the view takes no pointer of its own.
+        bool handle_press(const ::hwshqtb::gui::pointer_t& pointer);
 
         /// @brief Drive a release: activate only when it lands on the pressed row.
-        bool handle_release(const ::hwshqtb::gui::interaction_t& in);
+        bool handle_release(const ::hwshqtb::gui::pointer_t& pointer);
 
         /// @brief Drive the wheel by the style's SCROLL_WHEEL_STEP on both axes.
-        bool handle_wheel(const ::hwshqtb::gui::interaction_t& in);
+        /// @note The wheel payload has no position: the row the pointer is over is re-derived from
+        ///       the last pointer position this view remembered (a wheel step is delivered to the item
+        ///       under the pointer, so that position is the truth).
+        bool handle_wheel(const ::hwshqtb::gui::input_t& in);
 
         /// @brief Drive a plain pointer move: update the hovered row.
-        bool handle_move(const ::hwshqtb::gui::interaction_t& in);
+        /// @param pointer The pointer state, in this view's coordinates.
+        /// @param inside Whether the pointer is inside the view for this step.
+        bool handle_move(const ::hwshqtb::gui::pointer_t& pointer, bool inside);
 
         /// @brief Paint the rows that intersect the source rectangle, in content coordinates.
         /// @param painter The painter, in content coordinates and clipped to the destination.

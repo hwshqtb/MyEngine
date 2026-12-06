@@ -127,7 +127,7 @@ namespace hwshqtb::ui {
         // The style centres the text in the rectangle it is given, so the control expresses the
         // TEXT alignment by MOVING a text-width rectangle: centring inside it leaves the text where it
         // is. This is placement inside the label, unrelated to the layout alignment that places the
-        // whole label in its cell (item_t::alignment()).
+        // whole label in its cell (item2d_t::alignment()).
         int x = bounds.x() + padding;
         if (_text_alignment == text_alignment_enum::CENTER) {
             x = bounds.x() + (bounds.width() - text_width) / 2;
@@ -136,7 +136,7 @@ namespace hwshqtb::ui {
             x = bounds.right() - padding - text_width;
         }
         control_state_t state;
-        state.enabled = is_enabled();
+        state.enabled = enabled();
         state.text = _text;
         style.draw_control(
             control_element_enum::TEXT, painter,

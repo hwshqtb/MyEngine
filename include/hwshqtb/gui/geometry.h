@@ -2,17 +2,17 @@
 #define HWSHQTB__GUI__GEOMETRY_H
 
 /// @file geometry.h
-/// @brief The integer geometry value types of the GUI layer: point_t, extent_t and rect_t.
+/// @brief The geometry value types of the GUI layer: point_t, point_f_t, extent_t and rect_t.
 ///
 /// @par Header-only by design
 /// These are plain value types whose members must be usable in constant expressions (layout
 /// arithmetic checked at compile time). Defining the members out of line in a .cpp would make every
-/// call non-constexpr, so this header is the ONE sanctioned exception to the project rule
-/// "declarations in headers, bodies in .cpp".
+/// call non-constexpr, so the layer's constexpr value types keep their definitions in their headers.
 ///
 /// @par Coordinates
-/// The GUI layer uses a top-left origin: x grows to the right, y grows downwards, and all values are
-/// whole pixels.
+/// The GUI layer uses a top-left origin: x grows to the right, y grows downwards. The addressing
+/// types (point_t, extent_t, rect_t) are whole pixels; point_f_t is the sub-pixel position, which
+/// must be rounded to a point_t before it addresses a pixel.
 ///
 /// @par Half-open rectangles
 /// rect_t follows the half-open convention: right() == x() + width(), bottom() == y() + height(),
@@ -157,6 +157,67 @@ namespace hwshqtb::gui {
             const int ax = _x < 0 ? -_x : _x;
             const int ay = _y < 0 ? -_y : _y;
             return ax + ay;
+        }
+    };
+
+    /// @brief A position in the two-dimensional coordinate system with sub-pixel (double)
+    ///        coordinates.
+    ///
+    /// It holds a position that is not a whole pixel: a pointer sample below the pixel grid, a ray
+    /// origin, a value a transform is about to round. Everything that ADDRESSES a pixel is a
+    /// point_t, so rounding to one is an explicit step of the caller — ray_t::pixel_origin() does it
+    /// for hit testing.
+    ///
+    /// @note The comparison is exact: two points that differ in the last bit are different points, so
+    ///       a computed coordinate must be compared with a tolerance by its user.
+    class point_f_t {
+        double _x = 0.0;
+        double _y = 0.0;
+
+    public:
+        /// @brief Construct the origin (0.0, 0.0).
+        constexpr point_f_t() noexcept = default;
+
+        /// @brief Construct the point (x, y).
+        /// @param x The horizontal coordinate (grows to the right).
+        /// @param y The vertical coordinate (grows downwards).
+        constexpr point_f_t(double x, double y) noexcept:
+            _x(x),
+            _y(y) { }
+
+        /// @brief The horizontal coordinate.
+        constexpr double x() const noexcept {
+            return _x;
+        }
+
+        /// @brief The vertical coordinate.
+        constexpr double y() const noexcept {
+            return _y;
+        }
+
+        /// @brief Set the horizontal coordinate.
+        constexpr void set_x(double x) noexcept {
+            _x = x;
+        }
+
+        /// @brief Set the vertical coordinate.
+        constexpr void set_y(double y) noexcept {
+            _y = y;
+        }
+
+        /// @brief The component-wise sum of two points.
+        friend constexpr point_f_t operator+(point_f_t a, point_f_t b) noexcept {
+            return point_f_t{ a._x + b._x, a._y + b._y };
+        }
+
+        /// @brief The component-wise difference of two points.
+        friend constexpr point_f_t operator-(point_f_t a, point_f_t b) noexcept {
+            return point_f_t{ a._x - b._x, a._y - b._y };
+        }
+
+        /// @brief Whether both coordinates are equal.
+        friend constexpr bool operator==(point_f_t a, point_f_t b) noexcept {
+            return a._x == b._x && a._y == b._y;
         }
     };
 
@@ -371,6 +432,17 @@ namespace hwshqtb::gui {
             return a._x == b._x && a._y == b._y && a._w == b._w && a._h == b._h;
         }
     };
+
+    /// @brief Round a sub-pixel coordinate to the nearest whole pixel, halves away from zero.
+    /// @param value The coordinate to round.
+    /// @return The nearest integer; x = 1.5 becomes 2 and x = -1.5 becomes -2.
+    /// @note constexpr and free of the cmath header, so a constexpr geometry expression can use it.
+    ///       This is the ONE pixel-rounding rule of the layer: every sub-pixel position that becomes
+    ///       an addressing coordinate goes through it. Coordinates large enough to overflow int after
+    ///       rounding are not guarded against — they are pixel positions.
+    constexpr int round_coordinate(double value) noexcept {
+        return value >= 0.0 ? static_cast<int>(value + 0.5) : -static_cast<int>(-value + 0.5);
+    }
 }
 
 #endif

@@ -139,7 +139,7 @@ namespace hwshqtb::gui {
                                      + "' is not a BMP, PNG or JPEG (no known magic bytes)");
         }
         image_decoder_t* const decoder = image_decoder();
-        if (decoder == nullptr || !decoder->supports(format)) {
+        if (!decoder->supports(format)) {
             throw std::runtime_error(std::string("load_image: no installed decoder handles '") + path_copy
                                      + "'");
         }

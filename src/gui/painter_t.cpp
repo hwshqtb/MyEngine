@@ -1,7 +1,7 @@
 #include "hwshqtb/gui/painter_t.h"
 
 #include "hwshqtb/gui/font_t.h"
-#include "hwshqtb/gui/paint_device_t.h"
+#include "hwshqtb/gui/device_t.h"
 #include "hwshqtb/gui/image_t.h"
 #include "hwshqtb/gui/paint_engine_t.h"
 #include "hwshqtb/gui/text_layout_t.h"
@@ -10,7 +10,7 @@
 #include <vector>
 
 namespace hwshqtb::gui {
-    painter_t::painter_t(paint_device_t& device):
+    painter_t::painter_t(device_t& device):
         _device(&device) { }
 
     painter_t::~painter_t() {
@@ -63,8 +63,7 @@ namespace hwshqtb::gui {
         flush_state();
         // A pass can only be active on a device that had an engine when it started, and a device keeps
         // its engine for its lifetime: the query cannot come back empty here.
-        paint_engine_t* const engine = _device->paint_engine();
-        const bool ok = engine != nullptr ? engine->end() : true;
+        const bool ok = _device->paint_engine()->end();
         _active = false;
         return ok;
     }
@@ -127,10 +126,6 @@ namespace hwshqtb::gui {
         if (!_active || destination.isEmpty()) {
             return;
         }
-        paint_engine_t* const target = engine();
-        if (target == nullptr) {
-            return; // no engine: nothing to draw into (the pass would not have started)
-        }
         const image_view_t view = image.view();
         if (view.pixels == nullptr || view.width <= 0 || view.height <= 0 || view.pitch < view.width) {
             return; // a moved-from image (or one without pixels) has nothing to blit
@@ -142,7 +137,7 @@ namespace hwshqtb::gui {
         if (!_engine_translate) {
             destination = destination.translated(_translate);
         }
-        target->draw_image(destination, view);
+        engine()->draw_image(destination, view);
     }
     void painter_t::draw_text(point_t baseline_origin, std::string_view text, const font_t& font) {
         if (!_active || text.empty()) {
@@ -315,26 +310,20 @@ namespace hwshqtb::gui {
     }
 
     paint_engine_t* painter_t::engine() const noexcept {
-        return _device != nullptr ? _device->paint_engine() : nullptr;
+        return _device->paint_engine();
     }
 
     void painter_t::flush_state() {
         if (!_state.is_dirty()) {
             return;
         }
-        // Nothing to push into: every entry point guards on _active, and an active pass implies an
-        // engine, so this is only reachable for a painter whose pass never started.
-        if (paint_engine_t* const target = engine(); target != nullptr) {
-            target->update_state(_state);
-        }
+        // An active pass implies an engine (see begin()/end()); flush_state() only runs inside one.
+        engine()->update_state(_state);
         _state.clear_dirty();
     }
 
     void painter_t::draw_one(rect_t rect, bool fill) {
         paint_engine_t* const target = engine();
-        if (target == nullptr) {
-            return; // no engine: nothing to draw into (the pass would not have started)
-        }
         flush_state();
         // The W1 translate fallback: a backend that cannot translate gets the primitive already
         // moved. The clip is not touched here — it is in device coordinates by construction.

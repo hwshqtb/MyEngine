@@ -1,4 +1,4 @@
-// Alignment: item_t::alignment() and the placement of a box/grid child inside a cell LARGER than it.
+// Alignment: item2d_t::alignment() and the placement of a box/grid child inside a cell LARGER than it.
 //
 // The cell model these sections pin (the same one Qt's layouts use):
 //  - a box layout gives a child its cross axis the whole content extent as the cell, and its MAIN
@@ -56,7 +56,7 @@
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/ui/box_layout_t.h"
 #include "hwshqtb/ui/grid_layout_t.h"
-#include "hwshqtb/ui/item_t.h"
+#include "hwshqtb/ui/item2d_t.h"
 #include "hwshqtb/ui/label_t.h"
 #include "hwshqtb/ui/style_t.h"
 #include "hwshqtb/ui/widget_t.h"
@@ -143,7 +143,7 @@ public:
         return engine_feature_t{};
     }
 
-    bool begin(paint_device_t&) override {
+    bool begin(device_t&) override {
         active = true;
         return true;
     }
@@ -165,7 +165,7 @@ public:
     }
 
     void draw_glyphs(const glyph_run_t& run) override {
-        // A run no longer carries a separate origin: the first glyph's baseline IS where it starts.
+        // A run carries no separate origin: the first glyph's baseline IS where it starts.
         origin = run.count > 0 ? run.positions[0] : point_t{};
         positions.assign(run.positions, run.positions + run.count);
         ++glyph_runs;
@@ -182,7 +182,7 @@ public:
 };
 
 /// @brief A paint device that hands out the recording engine (never rasterises, never touches SDL).
-class recording_device_t final: public paint_device_t {
+class recording_device_t final: public device_t {
 public:
     explicit recording_device_t(extent_t size):
         _size(size) { }
@@ -214,7 +214,7 @@ int painted_text_x(label_t& target, int width, int height) {
     if (!painter.begin()) {
         return -1;
     }
-    target.render(painter);
+    paint_tree(target, painter, region_t{ painter.clip_rect() });
     painter.end();
     return device.engine().glyph_runs == 1 ? device.engine().origin.x() : -1;
 }
@@ -228,10 +228,10 @@ int main() {
 
     // The interface is pinned at compile time: alignment_t is the flag wrapper, and the getter is the
     // noexcept one the layouts call.
-    static_assert(std::is_same_v<decltype(&hwshqtb::ui::item_t::alignment),
-                                 alignment_t (hwshqtb::ui::item_t::*)() const noexcept>);
-    static_assert(std::is_same_v<decltype(&hwshqtb::ui::item_t::set_alignment),
-                                 void (hwshqtb::ui::item_t::*)(alignment_t)>);
+    static_assert(std::is_same_v<decltype(&hwshqtb::ui::item2d_t::alignment),
+                                 alignment_t (hwshqtb::ui::item2d_t::*)() const noexcept>);
+    static_assert(std::is_same_v<decltype(&hwshqtb::ui::item2d_t::set_alignment),
+                                 void (hwshqtb::ui::item2d_t::*)(alignment_t)>);
     static_assert(std::is_same_v<alignment_t,
                                  hwshqtb::metaobject::flag_t<alignment_flag>>);
     static_assert((horizontal_alignment_mask & vertical_alignment_mask) == alignment_flag::NONE);
@@ -844,16 +844,16 @@ int main() {
 
     // ---- (9) label_t: text alignment and layout alignment are separate accessors ----
     {
-        // The text pair belongs to label_t; `alignment` resolves to item_t's accessors, which is what
-        // "the rename unhid them" means at compile time.
+        // The text pair belongs to label_t; `alignment` resolves to item2d_t's accessors, which is
+        // what "the rename unhid them" means at compile time.
         static_assert(std::is_same_v<decltype(&label_t::text_alignment),
                                      text_alignment_enum (label_t::*)() const>);
         static_assert(std::is_same_v<decltype(&label_t::set_text_alignment),
                                      void (label_t::*)(text_alignment_enum)>);
         static_assert(std::is_same_v<decltype(&label_t::alignment),
-                                     alignment_t (hwshqtb::ui::item_t::*)() const noexcept>);
+                                     alignment_t (hwshqtb::ui::item2d_t::*)() const noexcept>);
         static_assert(std::is_same_v<decltype(&label_t::set_alignment),
-                                     void (hwshqtb::ui::item_t::*)(alignment_t)>);
+                                     void (hwshqtb::ui::item2d_t::*)(alignment_t)>);
 
         label_t label;
         CHECK(label.text_alignment() == text_alignment_enum::LEFT);   // text: at the leading padding
@@ -866,7 +866,7 @@ int main() {
         CHECK(label.text_alignment() == text_alignment_enum::CENTER);
 
         // Layout placement: the label is a normal item, so a fixed-size label in a taller row is put
-        // where item_t::alignment() says — no static_cast to item_t is needed any more.
+        // where item2d_t::alignment() says — no static_cast to item2d_t is needed any more.
         widget_t parent;
         parent.set_geometry(rect_t{ 0, 0, 200, 100 });
         label_t placed{ &parent };

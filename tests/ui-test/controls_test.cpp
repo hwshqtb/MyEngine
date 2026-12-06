@@ -3,29 +3,29 @@
 // The acceptance criteria as executable checks:
 //  1. label_t: size_hint follows the text (longer text -> wider and taller), the hint is the text
 //     extent plus the STYLE padding, the label is not focusable, consumes no interaction and declares
-//     no User property;
+//     no USER property;
 //  2. push_button_t: the keyboard rule (a focused Space or Return press activates exactly once, the
 //     release is consumed as well, an unknown key falls through, a disabled button does nothing) and a
 //     size hint derived from the style metrics;
-//  3. check_box_t: press + release inside -> toggled is true for one frame and the checked state flips
-//     exactly once; a release outside cancels; Space flips while focused; a disabled box neither flips
+//  3. check_box_t: press + release inside -> the checked state flips exactly once and checked_changed
+//     fires once; a release outside cancels; Space flips while focused; a disabled box neither flips
 //     nor consumes;
 //  4. the EXTERNAL VALUE model: a FRESH control per frame, written from the caller's own bool, shows
-//     the same behaviour — the control assumes no state survives across frames;
+//     the same behaviour — control() returns the checked state, so the caller can adopt it;
 //  5. progress_bar_t: set_value clamps into [minimum, maximum], set_range clamps and normalises the
 //     bounds, value_changed fires only on a real change, and the painted chunk follows the value;
-//  6. ui::im_host_t: control("check_box_t", ...) returns the toggled bool, control("label_t", ...)
+//  6. ui::im_host_t: control("check_box_t", ...) returns the checked state, control("label_t", ...)
 //     returns the VALID, declared-only void any_t (is_valid() and NOT is_initialized()), and an unknown
 //     type returns the INVALID any_t with exactly one Warning;
 //  7. M2.0: the interactive controls (push button, check box, radio, slider) are StrongFocus by
 //     default, the passive ones (label, progress bar) stay NoFocus;
 //  8. radio_button_t: the default same-parent automatic exclusivity (selecting one clears the peer and
-//     the peer emits toggled(false)), the silent setter, the "already selected" rule, opt-out via
+//     the peer emits checked_changed(false)), the setter, the "already selected" rule, opt-out via
 //     set_auto_exclusive(false), the cross-parent radio_group_t, group-beats-automatic, group
 //     membership/detach, and the keyboard (Space selects, arrows move selection AND focus, wrapping);
 //  9. slider_t: the click jump, the continuous drag (clamped, continuous — no step alignment), the
-//     press/release signals, external writes are silent, the keyboard steps/pages/Home/End, the
-//     "announce only a real change" rule, a disabled slider, and the vertical orientation.
+//     press/release signals, external writes announce on a real change, the keyboard steps/pages/
+//     Home/End, the "announce only a real change" rule, a disabled slider, and the vertical orientation.
 //
 // Everything is offscreen through image_t + painter_t: no window and no video subsystem are created.
 
@@ -48,7 +48,6 @@
 #include "hwshqtb/metaobject/object_t.h"
 #include "hwshqtb/ui/check_box_t.h"
 #include "hwshqtb/ui/im_host_t.h"
-#include "hwshqtb/ui/input_router_t.h"
 #include "hwshqtb/ui/label_t.h"
 #include "hwshqtb/ui/progress_bar_t.h"
 #include "hwshqtb/ui/push_button_t.h"
@@ -57,6 +56,8 @@
 #include "hwshqtb/ui/slider_t.h"
 #include "hwshqtb/ui/style_t.h"
 #include "hwshqtb/ui/widget_t.h"
+#include "hwshqtb/ui/world_t.h"
+#include "step_dispatch_test.h"
 
 using namespace hwshqtb::gui;
 using namespace hwshqtb::metaobject;
@@ -98,7 +99,7 @@ std::size_t count_warnings(std::string_view needle) {
     return found;
 }
 
-/// @brief The User property's current value of @p widget (false when the class declares none).
+/// @brief The bool USER property's current value of @p widget (false when the class declares none).
 bool user_bool(widget_t& widget) {
     const meta_property_t user = widget.meta_object()->user_property();
     if (!user.is_valid()) {
@@ -107,13 +108,21 @@ bool user_bool(widget_t& widget) {
     return user.read(widget).get<bool>();
 }
 
+/// @brief The int USER property's current value of @p widget (0 when the class declares none).
+int user_int(widget_t& widget) {
+    const meta_property_t user = widget.meta_object()->user_property();
+    if (!user.is_valid()) {
+        return 0;
+    }
+    return user.read(widget).get<int>();
+}
+
 // ---- interaction shapes ---------------------------------------------------------------------
 interaction_t press(point_t local) {
     interaction_t in;
     in.mouse = local;
-    in.mouse_down = true;
+    in.buttons = mouse_button_flag::LEFT;
     in.mouse_pressed = true;
-    in.hovered = true;
     return in;
 }
 
@@ -121,15 +130,15 @@ interaction_t release(point_t local, bool inside) {
     interaction_t in;
     in.mouse = local;
     in.mouse_released = true;
-    in.hovered = inside;
     return in;
 }
 
 interaction_t move(point_t local, bool down) {
     interaction_t in;
     in.mouse = local;
-    in.mouse_down = down;
-    in.hovered = true;
+    if (down) {
+        in.buttons = mouse_button_flag::LEFT;
+    }
     return in;
 }
 
@@ -160,7 +169,7 @@ int main() {
         records().push_back(record_t{ level, std::string(message) });
         return true; // consumed: the default stderr sink stays silent
     });
-    // No application object here: register the bool the User property reads return, and the string
+    // No application object here: register the bool the USER property reads return, and the string
     // view the text_changed signal signatures name (normalized_signature() resolves the user-facing
     // spelling through the type registry).
     (void)meta_type_t::register_type<bool>();
@@ -170,7 +179,7 @@ int main() {
 
     // -----------------------------------------------------------------------
     // (0) The style is the single source of the metrics the controls use, and only the controls that
-    //     declare a User property answer one.
+    //     declare a USER property answer one.
     // -----------------------------------------------------------------------
     {
         const style_t& style = default_style();
@@ -237,7 +246,12 @@ int main() {
         CHECK(check_box_t::static_meta_object.user_property().is_valid());
         CHECK(!label_t::static_meta_object.user_property().is_valid());
         CHECK(!progress_bar_t::static_meta_object.user_property().is_valid());
-        CHECK(check_box_t::static_meta_object.user_property().name() == "toggled");
+        // The check box's USER property is the writable state (control() returns it) ...
+        CHECK(check_box_t::static_meta_object.user_property().name() == "checked");
+        CHECK(check_box_t::static_meta_object.user_property().is_writable());
+        // ... while the button's is the READ-ONLY command result (`clicked` has no setter, no state).
+        CHECK(push_button_t::static_meta_object.user_property().name() == "clicked");
+        CHECK(!push_button_t::static_meta_object.user_property().is_writable());
     }
 
     // -----------------------------------------------------------------------
@@ -314,10 +328,10 @@ int main() {
         CHECK(short_hint.height()
               == text.height() + 2 * style.pixel_metric(pixel_metric_enum::TEXT_VERTICAL_PADDING));
 
-        // Passive: no focus policy, no interaction, no User property.
+        // Passive: no focus policy, no interaction, no USER property.
         CHECK(label.focus_policy() == focus_policy_enum::NO_FOCUS);
         CHECK(!label.is_focusable());
-        CHECK(!label.interact(press(point_t{ 4, 4 })));
+        CHECK(!dispatch_step(label, press(point_t{ 4, 4 })));
         CHECK(!label.meta_object()->user_property().is_valid());
 
         // ---- the picture half (QLabel::setPixmap): text OR image, one content ------------------------
@@ -349,7 +363,7 @@ int main() {
                 painter_t painter{ canvas };
                 painter.begin();
                 painter.clear(color_t::white_color());
-                label.render(painter);
+                paint_tree(label, painter, region_t{ painter.clip_rect() });
                 painter.end();
             }
             CHECK(canvas.pixel(0, 0) == color_t::red_color());
@@ -365,7 +379,7 @@ int main() {
                 painter_t painter{ scaled };
                 painter.begin();
                 painter.clear(color_t::white_color());
-                label.render(painter);
+                paint_tree(label, painter, region_t{ painter.clip_rect() });
                 painter.end();
             }
             CHECK(scaled.pixel(39, 29) == color_t::red_color());
@@ -400,19 +414,19 @@ int main() {
 
     // -----------------------------------------------------------------------
     // (2) push_button_t keyboard: focused Space / Return activate exactly once; other keys and a
-    //     disabled button do nothing. The retained router is used, so the same convention the hosts
+    //     disabled button do nothing. The retained world is used, so the same convention the hosts
     //     rely on is exercised end to end.
     // -----------------------------------------------------------------------
     {
-        widget_t root;
-        push_button_t button{ &root };
+        widget_t& root = *new widget_t;
+        push_button_t& button = *new push_button_t{ &root };
         root.set_geometry(rect_t{ 0, 0, 80, 26 });
         button.set_geometry(rect_t{ 0, 0, 80, 26 });
         button.set_text("Go");
         int clicks = 0;
         int changes = 0;
         bool last_change = false;
-        button.connect("clicked_changed(bool) const", [&clicks, &changes, &last_change](bool clicked) {
+        button.connect("clicked(bool) const", [&clicks, &changes, &last_change](bool clicked) {
             const bool value = clicked;
             last_change = value;
             ++changes;
@@ -420,44 +434,45 @@ int main() {
                 ++clicks;
             }
         });
-        input_router_t router{ root };
+        world_t world;
+        world.add_item(&root);
         CHECK(button.is_focusable()); // StrongFocus by default: Tab and a press reach it
 
         // Without the focus the key is not the button's.
-        CHECK(!button.interact(key_press(space)));
-        CHECK(!button.clicked());
+        CHECK(!dispatch_step(button, key_press(space)));
+        CHECK(!button.get_clicked());
         CHECK(clicks == 0);
 
-        router.set_focus(&button);
-        CHECK(button.has_focus());
+        button.set_focused(true);
+        CHECK(button.focused());
 
-        CHECK(router.dispatch(key_press(space)));     // consumed by the focused button
-        CHECK(button.clicked());
+        CHECK(world.dispatch_input(key_press(space)));     // consumed by the focused button
+        CHECK(button.get_clicked());
         CHECK(clicks == 1);
         CHECK(changes == 1 && last_change);           // the click edge is true
-        CHECK(router.dispatch(key_release(space)));   // the release belongs to the button too
-        CHECK(!button.clicked());
+        CHECK(world.dispatch_input(key_release(space)));   // the release belongs to the button too
+        CHECK(!button.get_clicked());
         CHECK(clicks == 1);
         CHECK(changes == 2 && !last_change);          // the clear edge is false
 
-        CHECK(router.dispatch(key_press(enter)));     // Return activates as well
-        CHECK(button.clicked());
+        CHECK(world.dispatch_input(key_press(enter)));     // Return activates as well
+        CHECK(button.get_clicked());
         CHECK(clicks == 2);
         CHECK(changes == 3 && last_change);
-        (void)router.dispatch(key_release(enter));
+        (void)world.dispatch_input(key_release(enter));
         CHECK(changes == 4 && !last_change);
 
-        CHECK(!router.dispatch(key_press(letter_a))); // an unknown key falls through
-        CHECK(!button.clicked());
+        CHECK(!world.dispatch_input(key_press(letter_a))); // an unknown key falls through
+        CHECK(!button.get_clicked());
         CHECK(clicks == 2);
         CHECK(changes == 4);                          // no extra change
 
-        // A disabled button holds no focus (the router drops it) and ignores a Space press.
+        // Disabling the button drops its focus immediately (the setter asks the world to clear it).
         button.set_enabled(false);
-        (void)router.dispatch(key_press(letter_a));   // the router notices the focus is gone
-        CHECK(!button.has_focus());
-        CHECK(!button.interact(key_press(space)));
-        CHECK(!button.clicked());
+        CHECK(!button.focused());
+        (void)world.dispatch_input(key_press(letter_a));
+        CHECK(!dispatch_step(button, key_press(space)));
+        CHECK(!button.get_clicked());
         CHECK(clicks == 2);
         CHECK(changes == 4);
     }
@@ -467,37 +482,39 @@ int main() {
     //      reaches it as a normal click), while a press on the NO_FOCUS label leaves the focus alone.
     // -----------------------------------------------------------------------
     {
-        widget_t root;
-        push_button_t button{ &root };
-        label_t label{ &root };
+        widget_t& root = *new widget_t;
+        push_button_t& button = *new push_button_t{ &root };
+        label_t& label = *new label_t{ &root };
         root.set_geometry(rect_t{ 0, 0, 120, 60 });
         button.set_geometry(rect_t{ 0, 0, 120, 26 });
         label.set_geometry(rect_t{ 0, 30, 120, 26 });
         button.set_text("Go");
         int clicks = 0;
-        button.connect("clicked_changed(bool) const", [&clicks](bool clicked) {
+        button.connect("clicked(bool) const", [&clicks](bool clicked) {
             if (clicked) {
                 ++clicks;
             }
         });
-        input_router_t router{ root };
-        CHECK(router.focus_item() == nullptr);
+        world_t world;
+        world.add_item(&root);
+        CHECK(world.focus_item() == nullptr);
 
-        CHECK(router.dispatch(press(point_t{ 6, 13 })));      // the button consumes the press ...
-        CHECK(router.focus_item() == &button);                // ... and the focus moved first
-        CHECK(button.has_focus());
-        CHECK(router.dispatch(release(point_t{ 6, 13 }, true)));
+        CHECK(world.dispatch_input(press(point_t{ 6, 13 })));      // the button consumes the press ...
+        CHECK(world.focus_item() == &button);                // ... and the focus moved first
+        CHECK(button.focused());
+        CHECK(world.dispatch_input(release(point_t{ 6, 13 }, true)));
         CHECK(clicks == 1);                                   // the click still completed
-        CHECK(router.mouse_target() == nullptr);              // the release ended the grab
+        CHECK(world.mouse_target() == nullptr);              // the release ended the grab
 
         CHECK(label.focus_policy() == focus_policy_enum::NO_FOCUS);
-        CHECK(!router.dispatch(press(point_t{ 6, 43 })));     // a label consumes nothing ...
-        CHECK(router.focus_item() == &button);                // ... and changes no focus
-        CHECK(!label.has_focus());
+        CHECK(!world.dispatch_input(press(point_t{ 6, 43 })));     // a label consumes nothing ...
+        CHECK(world.focus_item() == &button);                // ... and changes no focus
+        CHECK(!label.focused());
     }
 
     // -----------------------------------------------------------------------
-    // (3) check_box_t: click state machine, per-frame toggled, outside release, disabled state.
+    // (3) check_box_t: click state machine, the checked state as the USER property, outside release,
+    //     disabled state.
     // -----------------------------------------------------------------------
     {
         widget_t root;
@@ -506,46 +523,44 @@ int main() {
         box.set_geometry(rect_t{ 0, 0, 120, 26 });
         box.set_text("Check");
         CHECK(box.focus_policy() == focus_policy_enum::STRONG_FOCUS);
-        CHECK(!box.is_checked());
-        CHECK(!box.toggled());
+        CHECK(!box.checked());
+        CHECK(!user_bool(box));   // the USER property is the state
 
         // Press: consumed, nothing flipped yet.
-        CHECK(box.interact(press(point_t{ 6, 13 })));
-        CHECK(!box.toggled());
-        CHECK(!box.is_checked());
+        CHECK(dispatch_step(box, press(point_t{ 6, 13 })));
+        CHECK(!box.checked());
         CHECK(!user_bool(box));
-        // Release inside: flipped once and reported for exactly this frame.
-        CHECK(box.interact(release(point_t{ 6, 13 }, true)));
-        CHECK(box.toggled());
+        // Release inside: flipped once.
+        CHECK(dispatch_step(box, release(point_t{ 6, 13 }, true)));
+        CHECK(box.checked());
         CHECK(user_bool(box));
-        CHECK(box.is_checked());
-        // The next driven frame clears the per-frame result, not the state.
-        CHECK(!box.interact(move(point_t{ 6, 13 }, false)));
-        CHECK(!box.toggled());
-        CHECK(!user_bool(box));
-        CHECK(box.is_checked());
+        // A driven frame without input changes nothing.
+        CHECK(!dispatch_step(box, move(point_t{ 6, 13 }, false)));
+        CHECK(box.checked());
+        CHECK(user_bool(box));
+        CHECK(user_bool(box) == box.checked()); // the USER property IS the state (control()'s value)
 
         // Release outside cancels: the press produced no flip.
-        CHECK(box.interact(press(point_t{ 6, 13 })));
-        CHECK(box.interact(release(point_t{ 400, 13 }, false)));
-        CHECK(!box.toggled());
-        CHECK(box.is_checked());   // unchanged by the cancelled press
+        CHECK(dispatch_step(box, press(point_t{ 6, 13 })));
+        CHECK(dispatch_step(box, release(point_t{ 400, 13 }, false)));
+        CHECK(box.checked());   // unchanged by the cancelled press
+        CHECK(user_bool(box));
 
         // Disabled: consumes nothing and never flips.
-        const bool before = box.is_checked();
+        const bool before = box.checked();
         box.set_enabled(false);
-        CHECK(!box.interact(press(point_t{ 6, 13 })));
-        CHECK(!box.interact(release(point_t{ 6, 13 }, true)));
-        CHECK(!box.toggled());
-        CHECK(box.is_checked() == before);
+        CHECK(!dispatch_step(box, press(point_t{ 6, 13 })));
+        CHECK(!dispatch_step(box, release(point_t{ 6, 13 }, true)));
+        CHECK(box.checked() == before);
+        CHECK(user_bool(box) == before);
         box.set_enabled(true);
 
-        // toggled(bool) reports the new state; text_changed fires once per real change.
-        bool last_toggled = false;
-        int toggles = 0;
-        box.connect("toggled(bool) const", [&last_toggled, &toggles](bool checked) {
-            ++toggles;
-            last_toggled = checked;
+        // checked_changed(bool) reports the new state; text_changed fires once per real change.
+        bool last_checked = false;
+        int changes = 0;
+        box.connect("checked_changed(bool) const", [&last_checked, &changes](bool checked) {
+            ++changes;
+            last_checked = checked;
         });
         int text_changes = 0;
         box.connect(box.meta_object()->normalized_signature("text_changed(std::string_view) const"),
@@ -554,90 +569,92 @@ int main() {
         CHECK(text_changes == 0);
         box.set_text("Checked");
         CHECK(text_changes == 1);
-        const bool target = !box.is_checked();
-        (void)box.interact(press(point_t{ 6, 13 }));
-        (void)box.interact(release(point_t{ 6, 13 }, true));
-        CHECK(toggles == 1);
-        CHECK(last_toggled == target);
-        CHECK(box.is_checked() == target);
+        const bool target = !box.checked();
+        (void)dispatch_step(box, press(point_t{ 6, 13 }));
+        (void)dispatch_step(box, release(point_t{ 6, 13 }, true));
+        CHECK(changes == 1);
+        CHECK(last_checked == target);
+        CHECK(box.checked() == target);
+        CHECK(user_bool(box) == target);
     }
 
     // -----------------------------------------------------------------------
-    // (4) THE EXTERNAL VALUE MODEL: the caller owns checked, writes it every frame, and reads only
-    //     toggled. A FRESH control per frame behaves identically — nothing has to survive.
+    // (4) THE EXTERNAL VALUE MODEL: the caller owns checked, writes it every frame, and control()
+    //     returns that state. A FRESH control per frame behaves identically — the value survives
+    //     outside the control.
     // -----------------------------------------------------------------------
     {
         bool external = false;
         {
             // Frame 1: a fresh control, written from the caller's variable, then clicked.
             check_box_t box;
+            box.set_geometry(rect_t{ 0, 0, 120, 26 });
             box.set_text("Persist me");
             box.set_checked(external);
-            CHECK(box.is_checked() == external);
-            (void)box.interact(press(point_t{ 6, 13 }));
-            (void)box.interact(release(point_t{ 6, 13 }, true));
-            CHECK(box.toggled());
-            if (box.toggled()) {
-                external = !external;   // the CALLER owns the new value
-            }
+            CHECK(box.checked() == external);
+            (void)dispatch_step(box, press(point_t{ 6, 13 }));
+            (void)dispatch_step(box, release(point_t{ 6, 13 }, true));
+            CHECK(box.checked());
+            CHECK(user_bool(box));      // the control's USER property is the state
+            external = box.checked();   // the CALLER adopts the new state
         }   // the control dies here: the value must survive OUTSIDE it
         CHECK(external);
 
         {
             // Frame 2: a brand-new control, fed by the caller; the same driving code works.
             check_box_t box;
+            box.set_geometry(rect_t{ 0, 0, 120, 26 });
             box.set_text("Persist me");
             box.set_checked(external);
-            CHECK(box.is_checked());
-            CHECK(!box.toggled());      // no event on a frame without input
-            CHECK(!box.interact(move(point_t{ 6, 13 }, false)));
-            CHECK(!box.toggled());
-            CHECK(box.is_checked() == external);
+            CHECK(box.checked());
+            CHECK(user_bool(box));
+            CHECK(!dispatch_step(box, move(point_t{ 6, 13 }, false)));
+            CHECK(box.checked() == external);   // a frame without input keeps the written state
         }
 
         {
             // Frame 3: the caller decides the value changed elsewhere (a model update); the control
-            // shows it without any interaction and reports no toggled event of its own.
+            // shows it without any interaction.
             check_box_t box;
+            box.set_geometry(rect_t{ 0, 0, 120, 26 });
             external = false;
             box.set_checked(external);
-            CHECK(!box.is_checked());
-            CHECK(!box.toggled());
+            CHECK(!box.checked());
+            CHECK(!user_bool(box));
         }
     }
 
     // -----------------------------------------------------------------------
     // (5) Keyboard for the check box: focused Space flips once; without the focus or with another key
-    //     it does not. The router is the focus authority (the same rule the button follows).
+    //     it does not. The world is the focus authority (the same rule the button follows).
     // -----------------------------------------------------------------------
     {
-        widget_t root;
-        check_box_t box{ &root };
+        widget_t& root = *new widget_t;
+        check_box_t& box = *new check_box_t{ &root };
         root.set_geometry(rect_t{ 0, 0, 120, 26 });
         box.set_geometry(rect_t{ 0, 0, 120, 26 });
         box.set_text("Space");
-        input_router_t router{ root };
+        world_t world;
+        world.add_item(&root);
 
-        CHECK(!box.interact(key_press(space)));   // no focus: not the box's key
-        CHECK(!box.is_checked());
+        CHECK(!dispatch_step(box, key_press(space)));   // no focus: not the box's key
+        CHECK(!box.checked());
 
-        router.set_focus(&box);
-        CHECK(box.has_focus());
-        CHECK(router.dispatch(key_press(space)));
-        CHECK(box.is_checked());
-        CHECK(box.toggled());
-        CHECK(router.dispatch(key_release(space)));// the release is consumed too
-        CHECK(!box.toggled());
-        CHECK(box.is_checked());
+        box.set_focused(true);
+        CHECK(box.focused());
+        CHECK(world.dispatch_input(key_press(space)));
+        CHECK(box.checked());
+        CHECK(user_bool(box));
+        CHECK(world.dispatch_input(key_release(space)));// the release is consumed too
+        CHECK(box.checked());
 
-        CHECK(!router.dispatch(key_press(letter_a))); // another key never flips it
-        CHECK(box.is_checked());
+        CHECK(!world.dispatch_input(key_press(letter_a))); // another key never flips it
+        CHECK(box.checked());
 
-        (void)box.interact(move(point_t{ 6, 13 }, false)); // clear the frame result
-        CHECK(router.dispatch(key_press(space)));
-        CHECK(!box.is_checked());                  // flipped back
-        CHECK(box.toggled());
-        (void)router.dispatch(key_release(space));
+        CHECK(world.dispatch_input(key_press(space)));
+        CHECK(!box.checked());                  // flipped back
+        CHECK(!user_bool(box));
+        (void)world.dispatch_input(key_release(space));
     }
 
     // -----------------------------------------------------------------------
@@ -701,14 +718,14 @@ int main() {
         painter.clear(color_t::white_color());
         bar.set_range(0, 100);
         bar.set_value(0);
-        bar.render(painter);
+        paint_tree(bar, painter, region_t{ painter.clip_rect() });
         const color_t empty_left = image.pixel(10, 9);
         const color_t empty_right = image.pixel(100, 9);
         CHECK(empty_left == empty_right);          // no chunk: one groove fill
 
         painter.clear(color_t::white_color());
         bar.set_value(100);
-        bar.render(painter);
+        paint_tree(bar, painter, region_t{ painter.clip_rect() });
         const color_t full_left = image.pixel(10, 9);
         const color_t full_right = image.pixel(100, 9);
         CHECK(full_left == full_right);            // full: the chunk covers the inner groove
@@ -716,15 +733,15 @@ int main() {
 
         painter.clear(color_t::white_color());
         bar.set_value(50);
-        bar.render(painter);
+        paint_tree(bar, painter, region_t{ painter.clip_rect() });
         CHECK(image.pixel(10, 9) == full_left);    // left half: chunk
         CHECK(image.pixel(100, 9) == empty_right); // right half: groove
         painter.end();
     }
 
     // -----------------------------------------------------------------------
-    // (8) The immediate host: the toggled bool, the VALID void any_t of a control without a User
-    //     property, and the INVALID any_t of a failed lookup.
+    // (8) The immediate host: the checked state as the USER value, the VALID void any_t of a control
+    //     without a USER property, and the INVALID any_t of a failed lookup.
     // -----------------------------------------------------------------------
     {
         image_t image{ 200, 120 };
@@ -739,7 +756,7 @@ int main() {
             label_value = driven.control("label_t", "l");
             box_value = driven.control("check_box_t", "cb");
         });
-        host.render(painter);
+        paint_tree(host, painter, region_t{ painter.clip_rect() });
 
         CHECK(label_value.is_valid());
         CHECK(!label_value.is_initialized());
@@ -755,31 +772,33 @@ int main() {
         if (box != nullptr) {
             const rect_t row = box->geometry();     // the row control() gave the box
             const point_t click{ row.x() + 6, row.y() + row.height() / 2 };
-            host.interact(press(click));
-            host.interact(release(click, true));
-            host.render(painter);                    // I2: consumption and paint back to back
+            dispatch_step(host, press(click));
+            dispatch_step(host, release(click, true));
+            paint_tree(host, painter, region_t{ painter.clip_rect() });                    // I2: consumption and paint back to back
             CHECK(box_value.is_valid());
             CHECK(box_value.is_initialized());
-            CHECK(box_value.get<bool>());
-            CHECK(static_cast<check_box_t*>(box)->is_checked());
+            CHECK(box_value.get<bool>());                  // the immediate checked state
+            CHECK(static_cast<check_box_t*>(box)->checked());
 
-            host.render(painter);                    // the settle snapshot clears the frame result
+            paint_tree(host, painter, region_t{ painter.clip_rect() });                    // a driven pass without events
             CHECK(box_value.is_initialized());
-            CHECK(!box_value.get<bool>());
+            CHECK(box_value.get<bool>());                  // the state is not a one-frame bit
+            CHECK(box_value.get<bool>() == static_cast<check_box_t*>(box)->checked());
 
             // The SAME Space rule through the immediate host: its second-level focus receives the key
-            // step and the control toggles — one implementation, two hosts.
+            // step and the control toggles — one implementation, two hosts. The click above already
+            // moved the inner focus, so the box owns the key steps.
             auto* const box_control = static_cast<check_box_t*>(box);
-            box_control->set_focus();               // stops at the host's own focus sink
-            CHECK(box_control->has_focus());
-            const bool before_key = box_control->is_checked();
-            CHECK(host.interact(key_press(space))); // the host collects the key for its inner focus
-            host.render(painter);
+            CHECK(box_control->focused());
+            CHECK(host.inner_focus() == box_control); // the click moved the host's inner focus
+            const bool before_key = box_control->checked();
+            CHECK(dispatch_step(host, key_press(space))); // the host collects the key for its inner focus
+            paint_tree(host, painter, region_t{ painter.clip_rect() });
             CHECK(box_value.is_initialized());
-            CHECK(box_value.get<bool>());
-            CHECK(box_control->is_checked() != before_key);
-            host.render(painter);                    // settle: no event this pass
-            CHECK(!box_value.get<bool>());
+            CHECK(box_value.get<bool>() != before_key);   // the key flipped the state
+            CHECK(box_value.get<bool>() == box_control->checked());
+            paint_tree(host, painter, region_t{ painter.clip_rect() });                    // settle: no event this pass
+            CHECK(box_value.get<bool>() == box_control->checked());
         }
 
         // An unknown type is a REAL failure: the invalid any_t, and exactly one Warning.
@@ -788,7 +807,7 @@ int main() {
         host.set_frame_handler([&missing](im_host_t& driven) {
             missing = driven.control("no_such_type_xyz", "missing");
         });
-        host.render(painter);
+        paint_tree(host, painter, region_t{ painter.clip_rect() });
         CHECK(!missing.is_valid());
         CHECK(!missing.is_initialized());
         CHECK(count_warnings("no class registered") == 1u);
@@ -810,84 +829,81 @@ int main() {
         b.set_geometry(rect_t{ 0, 30, 160, 26 });
         CHECK(a.focus_policy() == focus_policy_enum::STRONG_FOCUS);
         CHECK(a.is_auto_exclusive());
-        CHECK(!a.is_checked());
-        CHECK(!b.is_checked());
+        CHECK(!a.checked());
+        CHECK(!b.checked());
         CHECK(a.group() == nullptr);
 
         int a_true = 0;
         int a_false = 0;
         int b_true = 0;
         int b_false = 0;
-        a.connect("toggled(bool) const", [&a_true, &a_false](bool checked) {
+        a.connect("checked_changed(bool) const", [&a_true, &a_false](bool checked) {
             (checked ? a_true : a_false) += 1;
         });
-        b.connect("toggled(bool) const", [&b_true, &b_false](bool checked) {
+        b.connect("checked_changed(bool) const", [&b_true, &b_false](bool checked) {
             (checked ? b_true : b_false) += 1;
         });
 
-        // Click A: A selected, its per-frame event raised, B untouched (it was not checked).
-        CHECK(a.interact(press(point_t{ 6, 13 })));
-        CHECK(a.interact(release(point_t{ 6, 13 }, true)));
-        CHECK(a.is_checked());
-        CHECK(!b.is_checked());
-        CHECK(a.toggled());
-        CHECK(user_bool(a));                    // the User property is readable, same value
-        CHECK(!b.toggled());                    // a peer's frame event is NOT raised by someone else's action
+        // Click A: A selected and announced, B untouched (it was not checked).
+        CHECK(dispatch_step(a, press(point_t{ 6, 13 })));
+        CHECK(dispatch_step(a, release(point_t{ 6, 13 }, true)));
+        CHECK(a.checked());
+        CHECK(!b.checked());
+        CHECK(user_bool(a));                    // the USER property is the state
+        CHECK(!user_bool(b));
         CHECK(a_true == 1 && a_false == 0 && b_true == 0 && b_false == 0);
 
-        // The next driven frame clears A's frame event.
-        CHECK(!a.interact(move(point_t{ 6, 13 }, false)));
-        CHECK(!a.toggled());
+        // A driven frame without a change keeps the state.
+        CHECK(!dispatch_step(a, move(point_t{ 6, 13 }, false)));
+        CHECK(a.checked());
+        CHECK(a_true == 1);
 
-        // Click B: B selected and A CLEARED with toggled(false) — the peer change is announced.
-        CHECK(b.interact(press(point_t{ 6, 13 })));
-        CHECK(b.interact(release(point_t{ 6, 13 }, true)));
-        CHECK(b.is_checked());
-        CHECK(!a.is_checked());
-        CHECK(b.toggled());
+        // Click B: B selected and A CLEARED with checked_changed(false) — the peer change is announced.
+        CHECK(dispatch_step(b, press(point_t{ 6, 13 })));
+        CHECK(dispatch_step(b, release(point_t{ 6, 13 }, true)));
+        CHECK(b.checked());
+        CHECK(!a.checked());
+        CHECK(user_bool(b) && !user_bool(a));
         CHECK(b_true == 1 && a_false == 1 && a_true == 1);
-        CHECK(!a.toggled());                    // still no per-frame result on the peer
 
         // Clicking the already selected B keeps it selected and emits nothing (Qt).
-        CHECK(b.interact(press(point_t{ 6, 13 })));
-        CHECK(b.interact(release(point_t{ 6, 13 }, true)));
-        CHECK(b.is_checked());
+        CHECK(dispatch_step(b, press(point_t{ 6, 13 })));
+        CHECK(dispatch_step(b, release(point_t{ 6, 13 }, true)));
+        CHECK(b.checked());
         CHECK(b_true == 1);
-        CHECK(!b.toggled());
 
-        // The setter announces its own state change (and clears the exclusive peers) but never
-        // raises a per-frame result.
+        // The setter announces its own state change (and clears the exclusive peers).
         b.set_checked(false);
-        CHECK(!b.is_checked());
-        CHECK(b_false == 1);                    // the setter's own toggled(false)
-        CHECK(!b.toggled());                    // ... and no User event
+        CHECK(!b.checked());
+        CHECK(b_false == 1);                    // the setter's own checked_changed(false)
+        CHECK(!user_bool(b));
         a.set_checked(true);
-        CHECK(a.is_checked());
+        CHECK(a.checked());
         CHECK(a_true == 2);                     // the click's signal plus the setter's
         CHECK(b_false == 1);
-        CHECK(!a.toggled());
+        CHECK(user_bool(a));
         a.set_checked(true);                    // already checked: nothing happens at all
         CHECK(a_true == 2);
         b.set_checked(true);                    // clears A (peer change announced) + its own signal
-        CHECK(b.is_checked());
-        CHECK(!a.is_checked());
+        CHECK(b.checked());
+        CHECK(!a.checked());
         CHECK(a_false == 2);
         CHECK(b_true == 2);
-        CHECK(!b.toggled());
+        CHECK(!user_bool(a) && user_bool(b));
 
         // set_auto_exclusive(false) opts both out: they stop clearing each other.
         a.set_auto_exclusive(false);
         b.set_auto_exclusive(false);
         a.set_checked(true);
-        CHECK(a.is_checked() && b.is_checked());
+        CHECK(a.checked() && b.checked());
         a.set_checked(false);
         b.set_checked(false);
-        CHECK(a.interact(press(point_t{ 6, 13 })));
-        CHECK(a.interact(release(point_t{ 6, 13 }, true)));
-        CHECK(a.is_checked() && !b.is_checked());
-        CHECK(b.interact(press(point_t{ 6, 13 })));
-        CHECK(b.interact(release(point_t{ 6, 13 }, true)));
-        CHECK(b.is_checked() && a.is_checked()); // exclusivity off: both stay checked
+        CHECK(dispatch_step(a, press(point_t{ 6, 13 })));
+        CHECK(dispatch_step(a, release(point_t{ 6, 13 }, true)));
+        CHECK(a.checked() && !b.checked());
+        CHECK(dispatch_step(b, press(point_t{ 6, 13 })));
+        CHECK(dispatch_step(b, release(point_t{ 6, 13 }, true)));
+        CHECK(b.checked() && a.checked()); // exclusivity off: both stay checked
     }
 
     // -----------------------------------------------------------------------
@@ -902,8 +918,13 @@ int main() {
         radio_button_t sibling{ &parent_a };    // same parent as A, NOT in the group
         parent_a.set_geometry(rect_t{ 0, 0, 160, 60 });
         parent_b.set_geometry(rect_t{ 0, 0, 160, 60 });
+        // The controls are driven directly (no layout), so each one gets its own rectangle: the
+        // pointer payload carries a position and the control derives containment from it.
+        a.set_geometry(rect_t{ 0, 0, 160, 26 });
+        b.set_geometry(rect_t{ 0, 0, 160, 26 });
+        sibling.set_geometry(rect_t{ 0, 0, 160, 26 });
         int b_false = 0;
-        b.connect("toggled(bool) const", [&b_false](bool checked) {
+        b.connect("checked_changed(bool) const", [&b_false](bool checked) {
             if (!checked) {
                 ++b_false;
             }
@@ -919,36 +940,36 @@ int main() {
         CHECK(group.checked_button() == nullptr);
 
         // Cross-parent exclusion: selecting A clears B (different parent).
-        CHECK(a.interact(press(point_t{ 6, 13 })));
-        CHECK(a.interact(release(point_t{ 6, 13 }, true)));
-        CHECK(a.is_checked());
-        CHECK(!b.is_checked());
+        CHECK(dispatch_step(a, press(point_t{ 6, 13 })));
+        CHECK(dispatch_step(a, release(point_t{ 6, 13 }, true)));
+        CHECK(a.checked());
+        CHECK(!b.checked());
         CHECK(b_false == 0);                    // B was not checked before, so nothing to announce
         CHECK(group.checked_button() == &a);
 
-        // B checked first; selecting A clears it and announces toggled(false).
-        b.set_checked(true);                    // clears A (group), silent for B
-        CHECK(b.is_checked() && !a.is_checked());
+        // B checked first; selecting A clears it and announces checked_changed(false).
+        b.set_checked(true);                    // clears A (group), announces B's own change
+        CHECK(b.checked() && !a.checked());
         b.set_checked(true);                    // no change
-        CHECK(a.interact(press(point_t{ 6, 13 })));
-        CHECK(a.interact(release(point_t{ 6, 13 }, true)));
-        CHECK(a.is_checked() && !b.is_checked());
+        CHECK(dispatch_step(a, press(point_t{ 6, 13 })));
+        CHECK(dispatch_step(a, release(point_t{ 6, 13 }, true)));
+        CHECK(a.checked() && !b.checked());
         CHECK(b_false == 1);
 
         // The group beats the same-parent set: selecting the ungrouped sibling does NOT clear A, and
         // the group-owned A does not clear the sibling either.
-        CHECK(sibling.interact(press(point_t{ 6, 13 })));
-        CHECK(sibling.interact(release(point_t{ 6, 13 }, true)));
-        CHECK(sibling.is_checked());
-        CHECK(a.is_checked());
-        CHECK(a.interact(press(point_t{ 6, 13 })));   // A already checked: no-op
-        CHECK(a.is_checked() && sibling.is_checked());
+        CHECK(dispatch_step(sibling, press(point_t{ 6, 13 })));
+        CHECK(dispatch_step(sibling, release(point_t{ 6, 13 }, true)));
+        CHECK(sibling.checked());
+        CHECK(a.checked());
+        CHECK(dispatch_step(a, press(point_t{ 6, 13 })));   // A already checked: no-op
+        CHECK(a.checked() && sibling.checked());
 
         // A non-exclusive group lets both members be checked.
         group.set_exclusive(false);
         CHECK(!group.is_exclusive());
         b.set_checked(true);
-        CHECK(a.is_checked() && b.is_checked());
+        CHECK(a.checked() && b.checked());
         CHECK(group.checked_button() == &a);    // first checked in membership order
 
         // remove_button detaches; the group no longer constrains or reports the button.
@@ -975,10 +996,10 @@ int main() {
         a.set_checked(false);
         b.set_checked(false);
         a.set_checked(true);
-        CHECK(a.is_checked());
-        CHECK(!b.is_checked());                 // B has a DIFFERENT parent: the automatic set never touches it
+        CHECK(a.checked());
+        CHECK(!b.checked());                 // B has a DIFFERENT parent: the automatic set never touches it
         b.set_checked(true);
-        CHECK(b.is_checked() && a.is_checked()); // still independent: different parents
+        CHECK(b.checked() && a.checked()); // still independent: different parents
     }
 
     // -----------------------------------------------------------------------
@@ -986,10 +1007,10 @@ int main() {
     //      the automatic siblings, wrapping; a group-owned button has no automatic set.
     // -----------------------------------------------------------------------
     {
-        widget_t root;
-        radio_button_t a{ &root };
-        radio_button_t b{ &root };
-        radio_button_t c{ &root };
+        widget_t& root = *new widget_t;
+        radio_button_t& a = *new radio_button_t{ &root };
+        radio_button_t& b = *new radio_button_t{ &root };
+        radio_button_t& c = *new radio_button_t{ &root };
         a.set_text("A");
         b.set_text("B");
         c.set_text("C");
@@ -997,71 +1018,73 @@ int main() {
         a.set_geometry(rect_t{ 0, 0, 160, 26 });
         b.set_geometry(rect_t{ 0, 30, 160, 26 });
         c.set_geometry(rect_t{ 0, 60, 160, 26 });
-        input_router_t router{ root };
+        world_t world;
+        world.add_item(&root);
 
         // Without the focus none of the keys is the radio's.
-        CHECK(!a.interact(key_press(interaction_t::space_key)));
-        CHECK(!a.interact(key_press(interaction_t::right_key)));
-        CHECK(!a.is_checked());
+        CHECK(!dispatch_step(a, key_press(interaction_t::space_key)));
+        CHECK(!dispatch_step(a, key_press(interaction_t::right_key)));
+        CHECK(!a.checked());
 
-        router.set_focus(&a);
-        CHECK(a.has_focus());
-        CHECK(router.dispatch(key_press(interaction_t::space_key)));
-        CHECK(a.is_checked());
-        CHECK(a.toggled());
-        CHECK(router.dispatch(key_release(interaction_t::space_key)));
-        CHECK(!a.toggled());                    // the release frame cleared the per-frame result
+        a.set_focused(true);
+        CHECK(a.focused());
+        CHECK(world.dispatch_input(key_press(interaction_t::space_key)));
+        CHECK(a.checked());
+        CHECK(user_bool(a));
+        CHECK(world.dispatch_input(key_release(interaction_t::space_key)));
+        CHECK(a.checked());                 // the release keeps the state (there is no frame bit)
 
         // Right arrow: B is selected and receives the focus.
-        CHECK(router.dispatch(key_press(interaction_t::right_key)));
-        CHECK(b.is_checked());
-        CHECK(!a.is_checked());
-        CHECK(b.has_focus());
-        CHECK(!a.has_focus());
-        CHECK(router.focus_item() == &b);
-        (void)router.dispatch(key_release(interaction_t::right_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::right_key)));
+        CHECK(b.checked());
+        CHECK(!a.checked());
+        CHECK(b.focused());
+        CHECK(!a.focused());
+        CHECK(world.focus_item() == &b);
+        (void)world.dispatch_input(key_release(interaction_t::right_key));
 
         // Down: C; Right wraps to A; Left wraps backwards to C.
-        CHECK(router.dispatch(key_press(interaction_t::down_key)));
-        CHECK(c.is_checked() && c.has_focus());
-        (void)router.dispatch(key_release(interaction_t::down_key));
-        CHECK(router.dispatch(key_press(interaction_t::right_key)));
-        CHECK(a.is_checked() && a.has_focus());
-        (void)router.dispatch(key_release(interaction_t::right_key));
-        CHECK(router.dispatch(key_press(interaction_t::left_key)));
-        CHECK(c.is_checked() && c.has_focus());
-        (void)router.dispatch(key_release(interaction_t::left_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::down_key)));
+        CHECK(c.checked() && c.focused());
+        (void)world.dispatch_input(key_release(interaction_t::down_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::right_key)));
+        CHECK(a.checked() && a.focused());
+        (void)world.dispatch_input(key_release(interaction_t::right_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::left_key)));
+        CHECK(c.checked() && c.focused());
+        (void)world.dispatch_input(key_release(interaction_t::left_key));
 
         // Disabled: consumes nothing and never selects.
         c.set_enabled(false);
-        const bool was_checked = a.is_checked();
-        CHECK(!c.interact(key_press(interaction_t::space_key)));
-        CHECK(!c.interact(press(point_t{ 6, 13 })));
-        CHECK(!c.interact(release(point_t{ 6, 13 }, true)));
-        CHECK(c.is_checked());                  // disabling changes no state by itself
-        CHECK(a.is_checked() == was_checked);
+        const bool was_checked = a.checked();
+        CHECK(!dispatch_step(c, key_press(interaction_t::space_key)));
+        CHECK(!dispatch_step(c, press(point_t{ 6, 13 })));
+        CHECK(!dispatch_step(c, release(point_t{ 6, 13 }, true)));
+        CHECK(c.checked());                  // disabling changes no state by itself
+        CHECK(a.checked() == was_checked);
     }
 
     {
         // A group-owned button has no automatic set: the arrows fall through (the group wins).
-        widget_t root;
-        radio_button_t a{ &root };
-        radio_button_t b{ &root };
+        widget_t& root = *new widget_t;
+        radio_button_t& a = *new radio_button_t{ &root };
+        radio_button_t& b = *new radio_button_t{ &root };
         root.set_geometry(rect_t{ 0, 0, 160, 60 });
         a.set_geometry(rect_t{ 0, 0, 160, 26 });
         b.set_geometry(rect_t{ 0, 30, 160, 26 });
         radio_group_t group;
         group.add_button(&a);
         group.add_button(&b);
-        input_router_t router{ root };
-        router.set_focus(&a);
-        CHECK(a.has_focus());
-        CHECK(!a.interact(key_press(interaction_t::right_key))); // not consumed: no automatic set
-        CHECK(!b.is_checked());
-        CHECK(a.has_focus());
+        world_t world;
+        world.add_item(&root);
+        a.set_focused(true);
+        CHECK(a.focused());
+        CHECK(!dispatch_step(a, key_press(interaction_t::right_key))); // not consumed: no automatic set
+        CHECK(!b.checked());
+        CHECK(a.focused());
         // Space still selects it (the group clears the other member, nothing is announced: B was off).
-        CHECK(a.interact(key_press(interaction_t::space_key)));
-        CHECK(a.is_checked());
+        CHECK(dispatch_step(a, key_press(interaction_t::space_key)));
+        CHECK(a.checked());
         CHECK(a.group() == &group);
     }
 
@@ -1079,7 +1102,7 @@ int main() {
         CHECK(slider.size_hint()
               == extent_t{ style.pixel_metric(pixel_metric_enum::SLIDER_LENGTH),
                            style.pixel_metric(pixel_metric_enum::SLIDER_HANDLE_SIZE) });
-        CHECK(!slider.value_changed());
+        CHECK(user_int(slider) == 0);       // the USER property is the value (0 at rest)
 
         int changes = 0;
         int last_value = -1;
@@ -1093,46 +1116,46 @@ int main() {
         slider.connect("slider_released() const", [&releases]() { ++releases; });
 
         // Press at the far right: jump to the maximum, then the press/change are announced.
-        CHECK(slider.interact(press(point_t{ 114, 9 })));
+        CHECK(dispatch_step(slider, press(point_t{ 114, 9 })));
         CHECK(slider.value() == 100);
         CHECK(presses == 1);
         CHECK(changes == 1);
         CHECK(last_value == 100);
-        CHECK(slider.value_changed());          // the User event
-        CHECK(user_bool(slider));
+        CHECK(user_int(slider) == 100);             // the USER property moved with the state
 
         // Drag to the middle: 50 (the track is 108 px, the handle 12, so x = 60 maps to 54/108).
-        CHECK(slider.interact(move(point_t{ 60, 9 }, true)));
+        CHECK(dispatch_step(slider, move(point_t{ 60, 9 }, true)));
         CHECK(slider.value() == 50);
         CHECK(changes == 2);
         // Dragged far outside the widget: clamped, still tracked.
-        CHECK(slider.interact(move(point_t{ -50, 9 }, true)));
+        CHECK(dispatch_step(slider, move(point_t{ -50, 9 }, true)));
         CHECK(slider.value() == 0);
         CHECK(changes == 3);
         // Release: one last (unchanged) update plus slider_released.
-        CHECK(slider.interact(release(point_t{ -50, 9 }, true)));
+        CHECK(dispatch_step(slider, release(point_t{ -50, 9 }, true)));
         CHECK(releases == 1);
         CHECK(slider.value() == 0);
         CHECK(changes == 3);
 
-        // The next driven frame clears the User event.
-        CHECK(!slider.interact(move(point_t{ 60, 9 }, false)));
-        CHECK(!slider.value_changed());
+        // A driven frame without input changes nothing.
+        CHECK(!dispatch_step(slider, move(point_t{ 60, 9 }, false)));
+        CHECK(slider.value() == 0);
+        CHECK(changes == 3);
 
         // A press at the left edge changes nothing, but the press/release are still announced.
-        CHECK(slider.interact(press(point_t{ 6, 9 })));
+        CHECK(dispatch_step(slider, press(point_t{ 6, 9 })));
         CHECK(presses == 2);
         CHECK(changes == 3);
-        CHECK(!slider.value_changed());
-        CHECK(slider.interact(release(point_t{ 6, 9 }, true)));
+        CHECK(slider.value() == 0);
+        CHECK(dispatch_step(slider, release(point_t{ 6, 9 }, true)));
         CHECK(releases == 2);
 
-        // External writes emit value_changed on a real change (a state notification) and never raise
-        // the User event; the range normalises and clamps the value.
+        // External writes emit value_changed on a real change (a state notification); the range
+        // normalises and clamps the value.
         slider.set_value(1000);
         CHECK(slider.value() == 100);
         CHECK(changes == 4);
-        CHECK(!slider.value_changed());
+        CHECK(user_int(slider) == 100);
         slider.set_value(-10);
         CHECK(slider.value() == 0);
         CHECK(changes == 5);
@@ -1148,9 +1171,9 @@ int main() {
         // Disabled: consumes nothing and never changes.
         slider.set_value(20);
         slider.set_enabled(false);
-        CHECK(!slider.interact(press(point_t{ 114, 9 })));
-        CHECK(!slider.interact(move(point_t{ 114, 9 }, true)));
-        CHECK(!slider.interact(release(point_t{ 114, 9 }, true)));
+        CHECK(!dispatch_step(slider, press(point_t{ 114, 9 })));
+        CHECK(!dispatch_step(slider, move(point_t{ 114, 9 }, true)));
+        CHECK(!dispatch_step(slider, release(point_t{ 114, 9 }, true)));
         CHECK(slider.value() == 20);
         CHECK(presses == 2 && releases == 2);
     }
@@ -1161,72 +1184,73 @@ int main() {
     // -----------------------------------------------------------------------
     {
         const style_t& style = default_style();
-        slider_t slider;
+        slider_t& slider = *new slider_t;
         slider.set_geometry(rect_t{ 0, 0, 120, 18 });
-        input_router_t router{ slider };        // the slider is its own root item
+        world_t world;
+        world.add_item(&slider);
 
         // Without the focus the keys are not the slider's.
-        CHECK(!slider.interact(key_press(interaction_t::right_key)));
+        CHECK(!dispatch_step(slider, key_press(interaction_t::right_key)));
         CHECK(slider.value() == 0);
 
-        router.set_focus(&slider);
-        CHECK(slider.has_focus());
+        slider.set_focused(true);
+        CHECK(slider.focused());
         int changes = 0;
         slider.connect("value_changed(int) const", [&changes]() { ++changes; });
-        slider.set_value(50);                   // a real change: one state signal, no User event
+        slider.set_value(50);                   // a real change: one state signal
         CHECK(changes == 1);
-        CHECK(!slider.value_changed());
+        CHECK(user_int(slider) == 50);
 
-        CHECK(router.dispatch(key_press(interaction_t::right_key)));
+        CHECK(world.dispatch_input(key_press(interaction_t::right_key)));
         CHECK(slider.value() == 51);
         CHECK(changes == 2);
-        CHECK(slider.value_changed());
-        (void)router.dispatch(key_release(interaction_t::right_key));
+        CHECK(user_int(slider) == 51);
+        (void)world.dispatch_input(key_release(interaction_t::right_key));
 
-        CHECK(router.dispatch(key_press(interaction_t::page_up_key)));
+        CHECK(world.dispatch_input(key_press(interaction_t::page_up_key)));
         CHECK(slider.value() == 61);
         CHECK(changes == 3);
-        (void)router.dispatch(key_release(interaction_t::page_up_key));
+        (void)world.dispatch_input(key_release(interaction_t::page_up_key));
 
-        CHECK(router.dispatch(key_press(interaction_t::page_down_key)));
+        CHECK(world.dispatch_input(key_press(interaction_t::page_down_key)));
         CHECK(slider.value() == 51);
         CHECK(changes == 4);
-        (void)router.dispatch(key_release(interaction_t::page_down_key));
+        (void)world.dispatch_input(key_release(interaction_t::page_down_key));
 
-        CHECK(router.dispatch(key_press(interaction_t::end_key)));
+        CHECK(world.dispatch_input(key_press(interaction_t::end_key)));
         CHECK(slider.value() == 100);
         CHECK(changes == 5);
-        (void)router.dispatch(key_release(interaction_t::end_key));
+        (void)world.dispatch_input(key_release(interaction_t::end_key));
 
         // At the maximum the key is consumed, but nothing changes and nothing is announced.
-        CHECK(router.dispatch(key_press(interaction_t::right_key)));
+        CHECK(world.dispatch_input(key_press(interaction_t::right_key)));
         CHECK(slider.value() == 100);
         CHECK(changes == 5);
-        CHECK(!slider.value_changed());
-        (void)router.dispatch(key_release(interaction_t::right_key));
+        CHECK(user_int(slider) == 100);
+        (void)world.dispatch_input(key_release(interaction_t::right_key));
 
-        CHECK(router.dispatch(key_press(interaction_t::home_key)));
+        CHECK(world.dispatch_input(key_press(interaction_t::home_key)));
         CHECK(slider.value() == 0);
         CHECK(changes == 6);
-        (void)router.dispatch(key_release(interaction_t::home_key));
-        CHECK(router.dispatch(key_press(interaction_t::down_key)));
+        (void)world.dispatch_input(key_release(interaction_t::home_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::down_key)));
         CHECK(slider.value() == 0);             // at the minimum: no change
         CHECK(changes == 6);
-        (void)router.dispatch(key_release(interaction_t::down_key));
+        (void)world.dispatch_input(key_release(interaction_t::down_key));
 
         // The steps are configurable; Left/Down decrement and Right/Up increment them.
         slider.set_single_step(5);
         slider.set_page_step(25);
         CHECK(slider.single_step() == 5 && slider.page_step() == 25);
-        CHECK(router.dispatch(key_press(interaction_t::up_key)));
+        CHECK(world.dispatch_input(key_press(interaction_t::up_key)));
         CHECK(slider.value() == 5);
-        (void)router.dispatch(key_release(interaction_t::up_key));
-        CHECK(router.dispatch(key_press(interaction_t::page_up_key)));
+        (void)world.dispatch_input(key_release(interaction_t::up_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::page_up_key)));
         CHECK(slider.value() == 30);
-        (void)router.dispatch(key_release(interaction_t::page_up_key));
-        CHECK(router.dispatch(key_press(interaction_t::left_key)));
+        (void)world.dispatch_input(key_release(interaction_t::page_up_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::left_key)));
         CHECK(slider.value() == 25);
-        (void)router.dispatch(key_release(interaction_t::left_key));
+        (void)world.dispatch_input(key_release(interaction_t::left_key));
 
         // Vertical: the minimum sits at the bottom and the maximum at the top.
         slider.set_orientation(orientation_enum::VERTICAL);
@@ -1236,12 +1260,12 @@ int main() {
                            style.pixel_metric(pixel_metric_enum::SLIDER_LENGTH) });
         slider.set_geometry(rect_t{ 0, 0, 18, 120 });
         slider.set_value(50);
-        CHECK(slider.interact(press(point_t{ 9, 114 })));   // bottom: minimum
+        CHECK(dispatch_step(slider, press(point_t{ 9, 114 })));   // bottom: minimum
         CHECK(slider.value() == 0);
-        CHECK(slider.interact(release(point_t{ 9, 114 }, true)));
-        CHECK(slider.interact(press(point_t{ 9, 6 })));     // top: maximum
+        CHECK(dispatch_step(slider, release(point_t{ 9, 114 }, true)));
+        CHECK(dispatch_step(slider, press(point_t{ 9, 6 })));     // top: maximum
         CHECK(slider.value() == 100);
-        CHECK(slider.interact(release(point_t{ 9, 6 }, true)));
+        CHECK(dispatch_step(slider, release(point_t{ 9, 6 }, true)));
     }
 
     install_log_handler(log_handler{});

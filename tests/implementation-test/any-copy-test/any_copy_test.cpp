@@ -1,19 +1,18 @@
-// T1: regression test for the any_t throwing-copy fix, which had none.
+// T1: the any_t throwing-copy invariants.
 //
-// WHAT THE FIX WAS. any_t's copy constructor used to have its own hand-written body. When the
-// source owns a constructed value, the copy allocates the destination slot and calls the type's
-// copy constructor through meta_type_t::copy_construct(); if THAT COPY CONSTRUCTOR THROWS (rather
-// than the type being non-copyable, which makes copy_construct() return false), the exception left
-// the old constructor before the object was complete, so ~any_t never ran and the destination slot
-// leaked. The copy constructor now delegates to the copy assignment, which owns exactly one copy
-// rule; on the throw the delegated-to object's destructor runs during unwinding and releases the
-// slot.
+// THE COPY PATH. When the source owns a constructed value, the copy allocates the destination slot
+// and calls the type's copy constructor through meta_type_t::copy_construct(); if THAT COPY
+// CONSTRUCTOR THROWS (rather than the type being non-copyable, which makes copy_construct() return
+// false), the exception leaves the copy constructor before the object is complete, so ~any_t never
+// runs unless the slot is released. The copy constructor therefore delegates to the copy assignment,
+// which owns exactly one copy rule; on the throw the delegated-to object's destructor runs during
+// unwinding and releases the slot.
 //
 // WHAT IS NOT OBSERVABLE. The leak itself cannot be seen from a test binary: the slot comes from
 // type_interface_t::allocate() INSIDE libmetaobject.dll (::operator new in the DLL's CRT), so
 // overriding operator new in this executable would not intercept it. There is also no allocation
 // counter on the public API. This test therefore does NOT try to count bytes; it pins the STATE
-// INVARIANTS the fixed control flow relies on, which a regression to a hand-written constructor (or
+// INVARIANTS the control flow relies on, which a revert to a hand-written constructor (or
 // a "clear the slot" deviating assignment) would break:
 //   1. the exception from the underlying copy constructor propagates out unchanged;
 //   2. after a throwing copy the destination is never "half-owned": it is either declared-only

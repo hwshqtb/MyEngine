@@ -5,7 +5,7 @@
 //   - "click": fires sfx_click.wav once per button press, on its own stream, so the effect OVERLAPS the
 //     music instead of interrupting it. That overlap is exactly what two outputs on one device buy.
 //
-// The window is an ordinary widget_window_t with a label and two push buttons: the demo links ui AND
+// The window is an ordinary widget_world_t with a label and two push buttons: the demo links ui AND
 // audio, and neither of those layers knows about the other.
 //
 // Modes:
@@ -33,7 +33,7 @@
 #include "hwshqtb/ui/label_t.h"
 #include "hwshqtb/ui/push_button_t.h"
 #include "hwshqtb/ui/box_layout_t.h"
-#include "hwshqtb/ui/widget_window_t.h"
+#include "hwshqtb/ui/widget_world_t.h"
 
 using hwshqtb::audio::audio_clip_t;
 using hwshqtb::audio::audio_device_t;
@@ -46,7 +46,7 @@ using hwshqtb::ui::label_t;
 using hwshqtb::ui::push_button_t;
 using hwshqtb::ui::vbox_layout_t;
 using hwshqtb::ui::widget_t;
-using hwshqtb::ui::widget_window_t;
+using hwshqtb::ui::widget_world_t;
 
 namespace {
     /// @brief Where a sound file lives, relative to wherever the executable was started from.
@@ -241,11 +241,11 @@ namespace {
     };
 
     /// @brief The window: a widget host plus the per-frame audio pump.
-    class audio_window_t final: public widget_window_t {
+    class audio_window_t final: public widget_world_t {
     public:
         /// @brief Construct the demo window.
         audio_window_t():
-            widget_window_t("audio_demo", hwshqtb::gui::extent_t{ 460, 260 }) { }
+            widget_world_t("audio_demo", hwshqtb::gui::extent_t{ 460, 260 }) { }
 
         /// @brief Adopt @p root as the tree and remember it for the status helpers.
         void adopt(audio_root_t* root) {
@@ -343,15 +343,15 @@ namespace {
     };
 
     /// @brief The headless check: decode both files, open the streams, pump without playing.
-    /// @return 0 on success.
+    /// @return 0 on success; the outputs failing to open is a failure, not a silent pass.
     int self_test() {
         bool ok = true;
         audio_driver_t driver;
         const bool ready = driver.open();
-        std::printf("[audio_demo] outputs open: %s%s%s\n", ready ? "yes" : "no",
-                    ready ? "" : " (", ready ? "" : driver.note().c_str());
+        std::printf("[audio_demo] outputs open: %s\n", ready ? "yes" : "no");
         if (!ready) {
-            std::printf("%s\n", ")");
+            std::printf("[audio_demo] FAIL: audio outputs did not open: %s\n", driver.note().c_str());
+            ok = false;
         }
         if (driver.music().is_empty()) {
             std::printf("[audio_demo] FAIL: music did not decode\n");
@@ -362,7 +362,7 @@ namespace {
                         driver.music().format().channel_count(),
                         static_cast<double>(driver.music().duration_us()) / 1'000'000.0);
         }
-        if (driver.ready()) {
+        if (ready) {
             for (int frame = 0; frame < 5; ++frame) {
                 driver.pump();
             }
@@ -408,8 +408,8 @@ int main(int argc, char* argv[]) {
     // Wire the two buttons to the two streams. The connection lives HERE, not in the widgets: a control
     // knows nothing about audio, and the demo is the only place that holds both (the same separation the
     // layers keep).
-    root->music_button()->connect("clicked_changed(bool) const", [&window](bool clicked) {
-        // clicked is a PER-FRAME result: the click frame raises clicked_changed(true) and the next driven
+    root->music_button()->connect("clicked(bool) const", [&window](bool clicked) {
+        // clicked is a PER-FRAME result: the click frame raises clicked(true) and the next driven
         // frame raises (false). Only the true edge is a click.
         if (!clicked) {
             return;
@@ -419,7 +419,7 @@ int main(int argc, char* argv[]) {
                                                     ? "music: paused"
                                                     : "music: playing");
     });
-    root->click_button()->connect("clicked_changed(bool) const", [&window](bool clicked) {
+    root->click_button()->connect("clicked(bool) const", [&window](bool clicked) {
         if (!clicked) {
             return;
         }
@@ -427,7 +427,7 @@ int main(int argc, char* argv[]) {
         window.audio_root()->click_label()->set_text("clicks played: "
                                                      + std::to_string(window.audio().clicks()));
     });
-    window.show();
+    window.window().show();
 
     // One timer drives both the audio pump and the status line: the event loop is the natural place to
     // refill a push-mode stream (QAudioSink wants the same kind of periodic refill).

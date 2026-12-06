@@ -25,7 +25,7 @@ namespace hwshqtb::gui {
     ///    draws into.
     ///  - platform_window_t (this class) is the PLATFORM half: it creates the native window and its
     ///    renderer, and it translates the platform's events into backend-independent steps.
-    ///  - ui::widget_window_t is the ITEM-TREE HOST: it is not a window at all, it holds a
+    ///  - ui::widget_world_t is the ITEM-TREE HOST: it is not a window at all, it holds a
     ///    gui::window_t and paints a widget tree into it.
     ///
     /// @par The surface belongs to the store
@@ -137,7 +137,7 @@ namespace hwshqtb::gui {
         /// @brief The paint engine over this window's renderer, or nullptr when it has none.
         /// @return The backend the device draws through, created with the render target.
         /// @note A PURE QUERY: it never creates anything and never throws — the same contract as
-        ///       paint_device_t::paint_engine().
+        ///       device_t::paint_engine().
         /// @note noexcept.
         virtual paint_engine_t* paint_engine() noexcept = 0;
 
@@ -192,8 +192,9 @@ namespace hwshqtb::gui {
 
         /// @brief Ask the platform to take over the repaint of the next frame.
         /// @return true when the platform owns the frame schedule right now and will paint the frame
-        ///         itself; false when the caller has to post the usual PAINT request.
-        /// @note The Windows size-move loop blocks the event pump: a posted PAINT would wait until the
+        ///         itself; false when the caller has to post the usual frame request.
+        /// @note The Windows size-move loop blocks the event pump: a posted frame request would wait
+        ///       until the
         ///       drag ends, so the platform marks the frame dirty and its 16 ms timer paints it with
         ///       window_t::repair_frame().
         /// @note noexcept. A platform without such a loop answers false unconditionally.

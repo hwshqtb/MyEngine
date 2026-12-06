@@ -95,9 +95,6 @@ namespace hwshqtb::gui::detail {
         (void)SDL_SetRenderClipRect(_renderer, nullptr);
         (void)SDL_SetRenderScale(_renderer, 1.0f, 1.0f);
         for (const rect_t& area : region.rects()) {
-            if (area.isEmpty()) {
-                continue;
-            }
             // Source and destination are the same rectangle: the surface is a pixel copy of the
             // window's client area, not a scaled image.
             const SDL_FRect pixel_rect{ static_cast<float>(area.x()), static_cast<float>(area.y()),

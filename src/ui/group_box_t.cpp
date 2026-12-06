@@ -89,7 +89,7 @@ namespace hwshqtb::ui {
         const style_t& style = default_style();
         const ::hwshqtb::gui::rect_t bounds = rect();
         control_state_t state;
-        state.enabled = is_enabled();
+        state.enabled = enabled();
         state.text = _title;
         style.draw_control(control_element_enum::GROUP_BOX_FRAME, painter, bounds, state);
 

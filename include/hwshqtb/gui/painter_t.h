@@ -11,14 +11,14 @@
 #include "hwshqtb/gui/export.h"
 #include "hwshqtb/gui/font_t.h"
 #include "hwshqtb/gui/geometry.h"
-#include "hwshqtb/gui/paint_device_t.h"
+#include "hwshqtb/gui/device_t.h"
 #include "hwshqtb/gui/paint_engine_t.h"
 #include "hwshqtb/gui/region_t.h"
 
 namespace hwshqtb::gui {
     /// @brief The pixel buffer an image draws from; declared here so draw_image() needs no include.
     class image_t;
-    /// @brief Draws into a paint_device_t through that device's paint engine.
+    /// @brief Draws into a device_t through that device's paint engine.
     ///
     /// @par Session
     /// begin() / end() bracket a paint pass. end() flushes the engine, which is when the queued
@@ -31,7 +31,7 @@ namespace hwshqtb::gui {
     ///
     /// @par The engine belongs to the device
     /// The painter holds NO engine of its own: every call asks the device through
-    /// paint_device_t::paint_engine(), which is a pure query. The device creates its engine while it is
+    /// device_t::paint_engine(), which is a pure query. The device creates its engine while it is
     /// being set up, so the answer is stable within a pass; a painter never creates, replaces or
     /// destroys one.
     ///
@@ -84,7 +84,7 @@ namespace hwshqtb::gui {
         /// @brief Create a painter for @p device.
         /// @param device The target; it must outlive this painter and be paintable.
         /// @note Asks the device for its engine, which may create it (and cache it in the device).
-        explicit painter_t(paint_device_t& device);
+        explicit painter_t(device_t& device);
 
         /// @brief End the paint pass if it is still open (see the class note on the session).
         ~painter_t();
@@ -266,7 +266,7 @@ namespace hwshqtb::gui {
         void flush_state();
 
         /// @brief The device's engine, or nullptr when it has none.
-        /// @return What paint_device_t::paint_engine() answers; a pure query, never creates anything.
+        /// @return What device_t::paint_engine() answers; a pure query, never creates anything.
         /// @note The painter holds no engine of its own: the engine belongs to the device, and the
         ///       painter only borrows it. Inside an active pass the answer is never nullptr (the pass
         ///       would not have started).
@@ -285,7 +285,7 @@ namespace hwshqtb::gui {
         ///       two places would be a silent divergence waiting to happen.
         void apply_saved_state(const saved_state_t& saved);
 
-        paint_device_t* _device = nullptr;
+        device_t* _device = nullptr;
         engine_state_t _state;
         /// @brief The save()/restore() stack (only save() pushes, restore() pops).
         std::vector<saved_state_t> _saved;

@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "detail/coordinate_mapping.h"
 #include "hwshqtb/gui/interaction_t.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/metaobject/core_application.h"
@@ -25,6 +26,7 @@
 #include "hwshqtb/ui/im_pass_t.h"
 #include "hwshqtb/ui/im_state_store_t.h"
 #include "hwshqtb/ui/widget_t.h"
+#include "hwshqtb/ui/world_t.h"
 
 namespace hwshqtb::ui {
     namespace {
@@ -36,52 +38,6 @@ namespace hwshqtb::ui {
 
     im_host_t::im_host_t() {
         _pass.groups().reset(rect().width());
-        // A focus request from an internal control stops at the host boundary: only a DIRECT object
-        // child of this host that is a REGISTERED control and is focusable may become the inner
-        // focus; anything else (including nullptr) clears it. The router's item chain is never
-        // involved.
-        set_focus_sink([this](item_t* item) {
-            widget_t* const candidate =
-                (item != nullptr && item->is_widget() && item->parent() == this)
-                    ? static_cast<widget_t*>(item)
-                    : nullptr;
-            const bool registered = candidate != nullptr && is_control(*candidate);
-            sync_inner_focus(
-                (registered && candidate->is_focusable()) ? candidate : nullptr);
-        });
-        // The host is the inner pointer session: a control's capture_pointer() stops here, and the
-        // single-owner rule is enforced on the item state the control already wrote. A request from
-        // anything that is not one of this host's controls is refused (the item gives it back).
-        set_pointer_sink([this](item_t* item) {
-            if (item == nullptr) {
-                return; // a release: the control already cleared its own flag
-            }
-            if (!item->is_widget() || item->parent() != this) {
-                return;
-            }
-            auto* const requested = static_cast<widget_t*>(item);
-            if (!is_control(*requested)) {
-                requested->release_pointer(); // not a host control: give the pointer back
-                return;
-            }
-            // The requested control's flag is already set, so it must not be searched for: collect
-            // every OTHER owner first and release it. (Querying captured_control() here could return
-            // the new owner and leave the old one armed, because the pool order is unspecified.)
-            std::vector<widget_t*> superseded;
-            for_each_control([requested, &superseded](std::string_view,
-                                                      ::hwshqtb::metaobject::object_t& object) {
-                if (!object.is_widget()) {
-                    return;
-                }
-                auto* const control = static_cast<widget_t*>(&object);
-                if (control != requested && control->captures_pointer()) {
-                    superseded.push_back(control);
-                }
-            });
-            for (widget_t* const control : superseded) {
-                control->release_pointer(); // one owner: the new capture supersedes the old
-            }
-        });
     }
 
     im_host_t::~im_host_t() = default;
@@ -98,6 +54,14 @@ namespace hwshqtb::ui {
         return false;
     }
 
+    bool im_host_t::is_control_item(const item_t* item) const noexcept {
+        return item != nullptr && item->is_widget() && is_control(*static_cast<const widget_t*>(item));
+    }
+
+    world_t* im_host_t::nearest_world() const {
+        return world(); // the pointer the item hooks maintain; no parent-chain walk needed
+    }
+
     widget_t* im_host_t::inner_focus() const noexcept {
         widget_t* focused = nullptr;
         for_each_control([&focused](std::string_view, ::hwshqtb::metaobject::object_t& object) {
@@ -105,7 +69,7 @@ namespace hwshqtb::ui {
                 return;
             }
             auto* const control = static_cast<widget_t*>(&object);
-            if (control->has_focus()) {
+            if (control->focused()) {
                 focused = control;
             }
         });
@@ -113,78 +77,130 @@ namespace hwshqtb::ui {
     }
 
     widget_t* im_host_t::captured_control() const noexcept {
-        widget_t* captured = nullptr;
-        for_each_control([&captured](std::string_view, ::hwshqtb::metaobject::object_t& object) {
-            if (captured != nullptr || !object.is_widget()) {
-                return;
-            }
-            auto* const control = static_cast<widget_t*>(&object);
-            if (control->captures_pointer()) {
-                captured = control;
-            }
-        });
-        return captured;
+        return _active.data(); // the host's own delivery cursor: O(1), no scan, no item-state mirror
     }
 
     void im_host_t::sync_inner_focus(widget_t* next) {
         // Clear every control except the target first: a real change fires focus_out before
-        // focus_in, and a stray second holder cannot survive. The controls' has_focus() is the one
-        // store; there is no member to keep in step.
+        // focus_in, and a stray second holder cannot survive. The controls' focused() is the one
+        // store; there is no member to keep in step. The host reports the move by DISPATCHING the
+        // focused_event_t, so the control's own event handler is the only state writer.
         std::vector<widget_t*> losing;
         for_each_control([next, &losing](std::string_view, ::hwshqtb::metaobject::object_t& object) {
             if (!object.is_widget()) {
                 return;
             }
             auto* const control = static_cast<widget_t*>(&object);
-            if (control != next && control->has_focus()) {
+            if (control != next && control->focused()) {
                 losing.push_back(control);
             }
         });
         for (widget_t* const control : losing) {
-            control->set_has_focus(false); // fires focus_out_event()
+            focused_event_t event{ false };
+            (void)::hwshqtb::metaobject::core_application::send_event(control, &event);
         }
-        if (next != nullptr && !next->has_focus()) {
-            next->set_has_focus(true); // fires focus_in_event()
-        }
-    }
-
-    void im_host_t::set_captured(widget_t* next) {
-        widget_t* const previous = captured_control();
-        if (previous == next) {
-            return; // not a real change: exactly one owner at a time
-        }
-        if (previous != nullptr) {
-            previous->release_pointer(); // clears the item state and tells the host sink
-        }
-        if (next != nullptr) {
-            (void)next->capture_pointer(); // sets the item state and tells the host sink
+        if (next != nullptr && !next->focused()) {
+            focused_event_t event{ true };
+            (void)::hwshqtb::metaobject::core_application::send_event(next, &event);
         }
     }
 
-    bool im_host_t::event(::hwshqtb::metaobject::event_t* event) {
-        // The dispatch is item_t's, verbatim: every ui type reaches the same handler an item would run,
-        // with no forwarded or deferred step in between — an immediate host's pass IS its frame, so a
-        // state change must not wait for a later one. Only the handlers below add host behaviour.
-        return item_t::event(event);
-    }
-
-    void im_host_t::focus_change_event(focus_change_event_t* event) {
-        if (!event->has_focus()) {
-            sync_inner_focus(nullptr); // the whole inner level loses the focus with the host
+    void im_host_t::observe_inner_focus() {
+        std::string focused_id;
+        widget_t* focused = nullptr;
+        for_each_control([&focused_id, &focused](std::string_view id, ::hwshqtb::metaobject::object_t& object) {
+            if (focused == nullptr && object.is_widget()
+                && static_cast<widget_t*>(&object)->focused()) {
+                focused = static_cast<widget_t*>(&object);
+                focused_id = std::string(id);
+            }
+        });
+        if (!focused_id.empty() || live_control(_inner_focus_id)) {
+            // A live control that no longer holds the focus means the focus really moved away; a
+            // remembered id whose control is gone is kept for the rebuild.
+            _inner_focus_id = std::move(focused_id);
+            _inner_focus = focused;
         }
     }
 
-    void im_host_t::geometry_change_event(geometry_change_event_t*) {
+    void im_host_t::reapply_inner_focus() {
+        if (_inner_focus_id.empty() || _inner_focus.data() != nullptr) {
+            // Nothing to re-apply, or the remembered object still exists: a live object that lost the
+            // focus lost it for a reason, and re-focusing it here would fight the focus authority.
+            return;
+        }
+        widget_t* rebuilt = nullptr;
+        for_each_control([this, &rebuilt](std::string_view id, ::hwshqtb::metaobject::object_t& object) {
+            if (rebuilt == nullptr && id == _inner_focus_id && object.is_widget()) {
+                rebuilt = static_cast<widget_t*>(&object);
+            }
+        });
+        if (rebuilt == nullptr || rebuilt->focused() || !rebuilt->is_focusable()) {
+            return;
+        }
+        world_t* const world = nearest_world();
+        if (world == nullptr) {
+            // No world above: the host is the inner authority and restores the presentation copy
+            // through the event the widget layer writes it from.
+            focused_event_t event{ true };
+            (void)::hwshqtb::metaobject::core_application::send_event(rebuilt, &event);
+            return;
+        }
+        // The world is the ONLY focus authority. The remembered inner focus is older than any world
+        // focus decision, so it is restored only while nothing contradicts it: the world has no focus
+        // at all (the public request re-applies it), or the world focus IS this host (the outer level
+        // is already in place and the host restores its own second level). A world focus on any other
+        // item is newer and wins, so the rebuilt control stays unfocused — never two focused controls.
+        if (world->focus_item() == nullptr) {
+            rebuilt->set_focused(true);
+        }
+        else if (world->focus_item() == this) {
+            focused_event_t event{ true };
+            (void)::hwshqtb::metaobject::core_application::send_event(rebuilt, &event);
+        }
+    }
+
+    void im_host_t::focused_event(focused_event_t* event) {
+        if (event->has_focus()) {
+            return;
+        }
+        // A world focus that moved INTO one of this host's controls is not a loss of the inner level:
+        // that control becomes the inner focus (and every other one is cleared), so the two levels
+        // mirror each other instead of showing two focus rings at once. The world reports the gained
+        // focus to that control itself, so this only clears the controls that no longer hold it.
+        if (world_t* const world = nearest_world(); world != nullptr
+            && is_control_item(world->focus_item())) {
+            widget_t* const keep = static_cast<widget_t*>(world->focus_item());
+            std::vector<widget_t*> losing;
+            for_each_control([keep, &losing](std::string_view, ::hwshqtb::metaobject::object_t& object) {
+                if (!object.is_widget()) {
+                    return;
+                }
+                auto* const control = static_cast<widget_t*>(&object);
+                if (control != keep && control->focused()) {
+                    losing.push_back(control);
+                }
+            });
+            for (widget_t* const control : losing) {
+                focused_event_t lost{ false };
+                (void)::hwshqtb::metaobject::core_application::send_event(control, &lost);
+            }
+            return;
+        }
+        sync_inner_focus(nullptr); // the whole inner level loses the focus with the host
+    }
+
+    void im_host_t::geometry_event(geometry_event_t*) {
         _pass.groups().set_root_width(rect().width()); // a group keeps its own fixed width
     }
 
-    void im_host_t::visible_change_event(visible_change_event_t* event) {
+    void im_host_t::visible_event(visible_event_t* event) {
         if (!event->visible()) {
             _pass.clear_input(); // a hidden host paints no pass, so the batch is dropped
         }
     }
 
-    void im_host_t::enabled_change_event(enabled_change_event_t* event) {
+    void im_host_t::enabled_event(enabled_event_t* event) {
         if (!event->enabled()) {
             _pass.clear_input(); // a disabled host must not replay a batch collected before it
         }
@@ -226,7 +242,7 @@ namespace hwshqtb::ui {
         return index + 1 < chain.size() ? chain[index + 1] : nullptr;
     }
 
-    bool im_host_t::accepts_key(const ::hwshqtb::gui::interaction_t& in) const {
+    bool im_host_t::accepts_key(const ::hwshqtb::gui::input_t& in) const {
         if (in.key == ::hwshqtb::gui::interaction_t::tab_key) {
             if (!in.key_pressed) {
                 return false; // a Tab release performs no move
@@ -243,17 +259,17 @@ namespace hwshqtb::ui {
         bool tab = false;
         bool backwards = false;
         for (std::size_t index = 0; index < _pass.input_count();) {
-            const ::hwshqtb::gui::interaction_t& in = _pass.input(index).input;
-            if (in.key == ::hwshqtb::gui::interaction_t::tab_key && (in.key_pressed || in.key_released)) {
-                if (in.key_pressed) {
-                    tab = true;
-                    backwards = ::hwshqtb::gui::has_modifier(in.modifiers, ::hwshqtb::gui::modifier_flag::SHIFT);
-                }
-                _pass.erase_input(index);
-            }
-            else {
+            const im_pass_t::step_t& step = _pass.input(index);
+            if (step.device || step.input.key != ::hwshqtb::gui::interaction_t::tab_key) {
                 ++index;
+                continue; // only Tab steps are the host's to eat
             }
+            if (step.input.key_pressed) {
+                tab = true;
+                backwards = ::hwshqtb::gui::has_modifier(step.input.modifiers,
+                                                         ::hwshqtb::gui::modifier_flag::SHIFT);
+            }
+            _pass.erase_input(index);
         }
         if (!tab) {
             return;
@@ -263,53 +279,74 @@ namespace hwshqtb::ui {
         }
     }
 
-    ::hwshqtb::gui::interaction_t im_host_t::settle_input(
+    ::hwshqtb::gui::pointer_t im_host_t::settle_pointer(
         const widget_t& control, ::hwshqtb::gui::point_t group_origin) const {
-        ::hwshqtb::gui::interaction_t in;
-        in.mouse = _pass.last_mouse() - group_origin - control.geometry().top_left();
-        in.hovered = control.rect().contains(in.mouse);
-        in.mouse_down = _pass.last_mouse_down();
-        in.modifiers = _pass.last_modifiers();
-        return in;
+        ::hwshqtb::gui::pointer_t pointer;
+        pointer.position = _pass.last_mouse() - group_origin - control.geometry().top_left();
+        pointer.buttons = _pass.last_buttons();
+        pointer.modifiers = _pass.last_modifiers();
+        return pointer;
     }
 
-    ::hwshqtb::gui::interaction_t im_host_t::make_input(
+    ::hwshqtb::gui::pointer_t im_host_t::make_pointer(
         const widget_t& control, ::hwshqtb::gui::point_t group_origin, im_pass_t::step_t& step) {
-        const ::hwshqtb::gui::interaction_t& event = step.input;
-        ::hwshqtb::gui::interaction_t in;
-        in.mouse = event.mouse - group_origin - control.geometry().top_left();
-        const bool inside = control.rect().contains(in.mouse);
-        in.hovered = inside && !step.claimed;
+        const ::hwshqtb::gui::pointer_t& event = step.pointer;
+        ::hwshqtb::gui::pointer_t in;
+        in.position = event.position - group_origin - control.geometry().top_left();
+        const bool inside = control.rect().contains(in.position);
+        const bool first = inside && !step.claimed;
         if (inside) {
-            step.claimed = true; // first visited control under the pointer wins the event
+            step.claimed = true; // first visited control under the pointer wins the step
         }
         widget_t* const captured = captured_control();
-        widget_t* const focused = inner_focus();
+        in.buttons = (captured == nullptr || captured == &control)
+            ? event.buttons
+            : ::hwshqtb::gui::mouse_button_t{};
         in.button = event.button;
-        in.mouse_down = (captured == nullptr || captured == &control) && event.mouse_down;
-        in.mouse_pressed = in.hovered && captured == nullptr && event.mouse_pressed;
-        in.mouse_released = (captured == &control || (captured == nullptr && in.hovered))
-            && event.mouse_released;
-        in.wheel = event.wheel;
-        in.text_input = event.text_input;
         in.modifiers = event.modifiers;
-        if (focused == &control) {
-            in.key = event.key;
-            in.key_pressed = event.key_pressed;
-            in.key_released = event.key_released;
-        }
+        in.pressed = first && captured == nullptr && event.pressed;
+        in.released = (captured == &control || (captured == nullptr && first)) && event.released;
         return in;
     }
 
-    void im_host_t::mirror_pointer_state(widget_t& control, const ::hwshqtb::gui::interaction_t& in,
-                                         bool consumed) {
-        control.set_hovered(in.hovered);
-        if (in.mouse_pressed) {
-            control.set_pressed(in.button, consumed);
+    ::hwshqtb::gui::input_t im_host_t::make_input(const widget_t& control,
+                                                  ::hwshqtb::gui::point_t group_origin,
+                                                  im_pass_t::step_t& step) {
+        const ::hwshqtb::gui::input_t& event = step.input;
+        ::hwshqtb::gui::input_t in;
+        in.modifiers = event.modifiers;
+        if (event.key != 0 || !event.text_input.empty()) {
+            // Keys belong to the inner focus only. Committed text is delivered to every control (the
+            // control's own focused()/read-only gate is the filter), exactly like the retained path's
+            // text delivery; the host does not duplicate that control policy here.
+            if (inner_focus() == &control) {
+                in.key = event.key;
+                in.key_pressed = event.key_pressed;
+                in.key_released = event.key_released;
+            }
+            in.text_input = event.text_input;
+            return in;
         }
-        if (in.mouse_released) {
-            control.set_pressed(in.button, false);
+        if (event.wheel.x() != 0 || event.wheel.y() != 0) {
+            // The wheel payload has no position: the last delivered pointer level answers "under
+            // which control", with the same first-claim rule the pointer steps use.
+            const ::hwshqtb::gui::point_t local =
+                _pass.last_mouse() - group_origin - control.geometry().top_left();
+            if (control.rect().contains(local) && !step.claimed) {
+                step.claimed = true;
+                in.wheel = event.wheel;
+            }
+            return in;
         }
+        return in; // a bare modifier step carries nothing for a control (defensive)
+    }
+
+    void im_host_t::mirror_pointer_state(widget_t& control, bool inside) {
+        // The presentation state is what a second output paints from, so the host's inner hover is
+        // mirrored through the event the widget layer owns: the control's hovered_event() is the one
+        // state writer, and an event makes an override run as well as the default state write.
+        hovered_event_t event{ inside };
+        (void)::hwshqtb::metaobject::core_application::send_event(&control, &event);
     }
 
     ::hwshqtb::gui::rect_t im_host_t::degenerate_geometry(const widget_t& control) const {
@@ -390,8 +427,8 @@ namespace hwshqtb::ui {
         return static_cast<widget_t*>(object);
     }
 
-    void im_host_t::render(::hwshqtb::gui::painter_t& painter, const ::hwshqtb::gui::region_t& damage) {
-        if (!is_visible()) {
+    void im_host_t::paint_event(paint_event_t* event) {
+        if (!visible()) {
             _pass.clear_input(); // nothing was painted, so nothing may stay queued
             return;
         }
@@ -403,34 +440,21 @@ namespace hwshqtb::ui {
 
         handle_tab();
 
-        // The host's damage in its own coordinates: the incoming region narrowed by the clip and by its
-        // rectangle, exactly the area the painter is about to clip to — that is also what the event
-        // carries once it reaches a widget.
-        ::hwshqtb::gui::region_t local = damage;
-        local.intersect(painter.clip_rect());
-        local.intersect(geometry());
-        {
-            const ::hwshqtb::gui::point_t origin = geometry().top_left();
-            local = local.translated(-origin.x(), -origin.y());
-            local.intersect(rect());
-        }
-
-        painter.save();
-        painter.translate(geometry().top_left());
-        painter.set_clip(rect());
-
-        // The host owns no pixels: it runs the user's process, and the controls that process acquires
-        // paint themselves through their own control() calls below. There is nothing of its own to hand
-        // to another paint event.
+        // The painter and the damage arrive in THIS host's coordinates: the parent's dispatch already
+        // translated the painter to the host origin, clipped it to rect() and converted the damage, so
+        // this pass needs no localisation (and therefore no matching restore).
         ++_pass_count;
         _pass.begin(rect().width());
-        _painter = &painter;
+        _painter = &event->painter();
         if (_handler) {
             _handler(*this);
         }
         _painter = nullptr;
 
-        painter.restore();
+        // A control the pool rebuilt lost its focused() flag with the old object: re-apply the inner
+        // focus the host remembered, then record which control holds it after this pass.
+        reapply_inner_focus();
+        observe_inner_focus();
 
         write_back(); // one snapshot per acquired control, while the objects are still alive
         if (!_reuse) {
@@ -444,36 +468,45 @@ namespace hwshqtb::ui {
         // process and paints the controls that process acquires, so there is nothing of its own to clear.
     }
 
-    item_t* im_host_t::hit(::hwshqtb::gui::point_t local) const {
-        if (!is_visible() || !is_enabled()) {
+    im_host_t* im_host_t::hit(const ::hwshqtb::gui::ray_t& ray) const {
+        if (!visible() || !enabled()) {
             return nullptr;
         }
         // A host is a leaf: its controls are not items of the parent's tree.
-        return rect().contains(local) ? const_cast<im_host_t*>(this) : nullptr;
+        return rect().contains(ray.pixel_origin()) ? const_cast<im_host_t*>(this) : nullptr;
     }
 
-    bool im_host_t::interact(const ::hwshqtb::gui::interaction_t& in) {
-        if (!is_visible() || !is_enabled()) {
-            return false;
+    void im_host_t::device_event(::hwshqtb::gui::device_event_t* event) {
+        if (!visible() || !enabled()) {
+            return;
         }
+        // I1: collect only, no control state is touched here. The batch is replayed by the host's own
+        // paint pass, so a consumed step has to make sure that pass happens: a partial repaint would
+        // otherwise skip the frame (nothing else was damaged) and the collected click would never
+        // reach its control.
+        _pass.record_pointer(event->pointer());
+        _pass.push_pointer(event->pointer());
+        request_frame();
+        event->accept();
+    }
+
+    void im_host_t::input_event(::hwshqtb::gui::input_event_t* event) {
+        if (!visible() || !enabled()) {
+            return;
+        }
+        const ::hwshqtb::gui::input_t& in = event->input();
         if (in.key != 0) {
             // I1: the decision is a PURE QUERY of the previous pass's focusable chain. A key the host
-            // cannot act on is not collected at all, so the router keeps it (that is how Tab falls
-            // back when the host's own chain ends).
+            // cannot act on is not collected at all, so the world keeps it (that is how Tab falls
+            // back when the host's own chain ends). Committed text is collected unconditionally: it is
+            // not a key, and the control it is replayed to applies its own focus/read-only gate.
             if (!accepts_key(in)) {
-                return false;
+                return;
             }
-            _pass.push(in);
-            // The batch is replayed by the host's own paint pass, so a consumed step has to make sure
-            // that pass happens: a partial repaint would otherwise skip the frame (nothing else was
-            // damaged) and the collected click would never reach its control.
-            request_frame();
-            return true;
         }
-        _pass.record_pointer(in);
-        _pass.push(in); // I1: collect only, no control state is touched here
+        _pass.push_input(in);
         request_frame();
-        return true;
+        event->accept();
     }
 
     void im_host_t::set_frame_handler(std::function<void(im_host_t&)> handler) {
@@ -488,8 +521,7 @@ namespace hwshqtb::ui {
                 // Damage the HOST's rectangle only, in the widget's coordinates: the request is about
                 // this host, while widget_t::update() would claim the widget's whole client area.
                 const ::hwshqtb::gui::point_t offset =
-                    map_to_global(::hwshqtb::gui::point_t{})
-                    - widget->map_to_global(::hwshqtb::gui::point_t{});
+                    detail::offset_between(*widget, *this);
                 widget->update(rect().translated(offset));
                 return;
             }
@@ -507,11 +539,7 @@ namespace hwshqtb::ui {
             return ::hwshqtb::metaobject::any_t{};
         }
         const std::string key = key_of(object_name);
-        const auto found = _layout.find(key);
-        if (found == _layout.end()) {
-            return ::hwshqtb::metaobject::any_t{}; // acquire() always records a live control
-        }
-        layout_entry_t& layout = found->second;
+        layout_entry_t& layout = _layout.find(key)->second;
         layout.group_origin = _pass.groups().layer().origin;
 
         // Place the control (I3). set_geometry() requests a repaint on every call, so it runs only on a
@@ -527,45 +555,66 @@ namespace hwshqtb::ui {
             control->set_geometry(target);
         }
 
-        // A pass with no collected event still has to settle the control's per-frame state (the
-        // retained path calls interact() once per frame). A pass with events replays ONLY the batch,
-        // so the delivered call sequence is exactly the router's.
+        // A pass with no collected event still has to settle the control's frame value (the retained
+        // path delivers the steps as they arrive). A pass with events replays ONLY the batch, so the
+        // delivered call sequence is exactly the world's.
         if (_pass.input_count() == 0) {
-            const ::hwshqtb::gui::interaction_t settled = settle_input(*control, layout.group_origin);
-            (void)control->interact(settled);
-            mirror_pointer_state(*control, settled, false);
+            const ::hwshqtb::gui::pointer_t settled =
+                settle_pointer(*control, layout.group_origin);
+            const bool inside = control->rect().contains(settled.position);
+            ::hwshqtb::gui::device_event_t step{ settled };
+            (void)::hwshqtb::metaobject::core_application::send_event(control, &step);
+            mirror_pointer_state(*control, inside);
         }
         for (std::size_t index = 0; index < _pass.input_count(); ++index) {
-            const ::hwshqtb::gui::interaction_t in =
-                make_input(*control, layout.group_origin, _pass.input(index));
-            // The press edge moves the inner focus BEFORE the control's own interact(), so the control
-            // already sees has_focus() == true in this same pass. sync_inner_focus() stays the ONE
-            // writer of the inner focus; a press on a control that cannot take click focus changes
-            // nothing.
-            if (in.mouse_pressed && accepts_click_focus(*control)) {
-                sync_inner_focus(control);
+            im_pass_t::step_t& pending = _pass.input(index);
+            if (pending.device) {
+                const bool claimed_before = pending.claimed;
+                const ::hwshqtb::gui::pointer_t in =
+                    make_pointer(*control, layout.group_origin, pending);
+                const bool inside = control->rect().contains(in.position);
+                // The press edge moves the inner focus BEFORE the control's own device_event(), so the
+                // control already sees focused() == true in this same pass. sync_inner_focus() stays
+                // the ONE writer of the inner focus; a press on a control that cannot take click focus
+                // changes nothing.
+                if (in.pressed && accepts_click_focus(*control)) {
+                    sync_inner_focus(control);
+                }
+                ::hwshqtb::gui::device_event_t step{ in };
+                (void)::hwshqtb::metaobject::core_application::send_event(control, &step);
+                const bool consumed = step.is_accepted();
+                // The HOST owns the inner delivery cursor (the item layer keeps no capture state): a
+                // press the control CONSUMED points it at that control, and the release gives it back.
+                // The control derives its own pressed appearance from the step it consumed.
+                if (in.pressed && consumed) {
+                    _active = control;
+                }
+                if (in.released && captured_control() == control) {
+                    _active.clear();
+                }
+                // The host's inner hover is mirrored into the control's WIDGET state before it is
+                // painted, so every output paints the state the host actually acted on. A control
+                // whose step was already claimed by an earlier sibling was under the pointer but did
+                // not win it, so it is not hovered for this step.
+                mirror_pointer_state(*control, inside && !claimed_before);
             }
-            const bool consumed = control->interact(in);
-            if (in.mouse_pressed && consumed) {
-                set_captured(control);
+            else {
+                const ::hwshqtb::gui::input_t in = make_input(*control, layout.group_origin, pending);
+                ::hwshqtb::gui::input_event_t step{ in };
+                (void)::hwshqtb::metaobject::core_application::send_event(control, &step);
             }
-            if (in.mouse_released && captured_control() == control) {
-                set_captured(nullptr);
-            }
-            // The host's inner hover/press is mirrored into the control's ITEM state before it is
-            // painted, so every output paints the state the host actually acted on.
-            mirror_pointer_state(*control, in, consumed);
         }
 
         if (_painter != nullptr) {
-            // I2: consumption and paint are back to back. The control is painted through the framework
-            // entry (render), which localises the painter, runs the control's own paint_event and clears
-            // the control's damage record — exactly what the traversal does in a retained tree.
-            control->render(*_painter);
+            // I2: consumption and paint are back to back. The control is painted through the
+            // composition entry, which localises the painter to the control, dispatches its paint
+            // event and clears the control's damage record — exactly the pass a retained parent's
+            // send_paint() produces for its item child.
+            paint_tree(*control, *_painter, ::hwshqtb::gui::region_t{ _painter->clip_rect() });
         }
         _pass.visit(*control);
 
-        // The frame's result: the class's User property. A control WITHOUT one still ran this pass,
+        // The control's value: the class's USER property. A control WITHOUT one still ran this pass,
         // so it answers the valid, declared-only void any_t ("driven, nothing to report") — that is a
         // success. Only acquire()'s failures above are the invalid, default-constructed state.
         const ::hwshqtb::metaobject::meta_property_t user = control->meta_object()->user_property();
@@ -582,22 +631,20 @@ namespace hwshqtb::ui {
 
     void im_host_t::collect(std::uint32_t max_idle_passes) {
         widget_t* const focused = inner_focus();
-        // Persist what the live controls hold before the sweep. A write made outside a pass (between
-        // two frames) would otherwise be lost together with the object it was made on.
-        for_each_control([this](std::string_view id, ::hwshqtb::metaobject::object_t& object) {
-            _store.snapshot(object, id);
-        });
+        // Persist what the live controls hold before the sweep.
+        snapshot_controls();
         const std::vector<::hwshqtb::metaobject::object_t*> dropped =
             _pool.collect(_pass_count, max_idle_passes);
         for (::hwshqtb::metaobject::object_t* const object : dropped) {
             if (object == focused) {
                 // The focused control is going away: one focus_out before the delete, exactly like a
                 // real focus change (the pool has already dropped the row, so this is the one writer
-                // that must finish the item state first).
-                static_cast<widget_t*>(object)->set_has_focus(false);
+                // that must finish the visual focus copy first).
+                focused_event_t event{ false };
+                (void)::hwshqtb::metaobject::core_application::send_event(object, &event);
             }
-            // Capture needs no equivalent step: it has no event, and the control's own flag dies with
-            // the object, so captured_control() cannot find it once the row is gone.
+            // Capture needs no equivalent step: the delivery cursor is a guarded pointer, so it turns
+            // null by itself when the control it points at is deleted.
             delete object; // the object detaches itself from this host; its state stays in the store
         }
         for (auto current = _layout.begin(); current != _layout.end();) {
@@ -618,6 +665,12 @@ namespace hwshqtb::ui {
         return found != _volatile.end() && found->second.data() != nullptr;
     }
 
+    void im_host_t::snapshot_controls() {
+        for_each_control([this](std::string_view id, ::hwshqtb::metaobject::object_t& object) {
+            _store.snapshot(object, id);
+        });
+    }
+
     void im_host_t::write_back() {
         for (const im_pass_t::access_t& access : _pass.accesses()) {
             widget_t* const control = access.control.data();
@@ -631,8 +684,9 @@ namespace hwshqtb::ui {
         for (auto& [id, control] : _volatile) {
             widget_t* const object = control.data();
             if (object != nullptr) {
-                if (object->has_focus()) {
-                    object->set_has_focus(false); // one focus_out, like collect()
+                if (object->focused()) {
+                    focused_event_t event{ false }; // one focus_out, like collect()
+                    (void)::hwshqtb::metaobject::core_application::send_event(object, &event);
                 }
                 delete object;
             }
@@ -647,8 +701,9 @@ namespace hwshqtb::ui {
             controls.push_back(&object);
         });
         for (::hwshqtb::metaobject::object_t* const object : controls) {
-            if (object->is_widget() && static_cast<widget_t*>(object)->has_focus()) {
-                static_cast<widget_t*>(object)->set_has_focus(false);
+            if (object->is_widget() && static_cast<widget_t*>(object)->focused()) {
+                focused_event_t event{ false };
+                (void)::hwshqtb::metaobject::core_application::send_event(object, &event);
             }
             delete object;
         }
@@ -669,9 +724,7 @@ namespace hwshqtb::ui {
         }
         // Persist first, then discard the objects: the state is what the next pass restores, so the
         // mode change itself is invisible.
-        for_each_control([this](std::string_view id, ::hwshqtb::metaobject::object_t& object) {
-            _store.snapshot(object, id);
-        });
+        snapshot_controls();
         drop_all_controls();
         _reuse = enabled;
     }

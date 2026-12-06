@@ -3,7 +3,7 @@
 
 #include "hwshqtb/metaobject/thread_data_t.h"
 
-#include "hwshqtb/metaobject/event_dispatcher.h"
+#include "hwshqtb/metaobject/event_dispatcher_t.h"
 #include "hwshqtb/metaobject/thread_t.h"
 
 namespace hwshqtb::metaobject::detail {
@@ -12,7 +12,7 @@ namespace hwshqtb::metaobject::detail {
         // The dispatcher must be created on the thread that OWNS this thread_data_t, never by a
         // foreign thread that happens to look at it (cross-thread posting does exactly that).
         if (data.dispatcher == nullptr) {
-            data.dispatcher = &event_dispatcher::instance();
+            data.dispatcher = &event_dispatcher_t::instance();
         }
         // Adopt this thread's public identity. `data` is already the registered thread-local slot and
         // `adopted` is set BEFORE the construction below: thread_t's base object_t constructor calls

@@ -43,8 +43,18 @@ namespace hwshqtb::ui {
         return _active;
     }
 
-    void im_pass_t::push(const ::hwshqtb::gui::interaction_t& in) {
-        _input.push_back(step_t{ in, false });
+    void im_pass_t::push_pointer(const ::hwshqtb::gui::pointer_t& pointer) {
+        step_t step;
+        step.pointer = pointer;
+        step.device = true;
+        _input.push_back(step);
+    }
+
+    void im_pass_t::push_input(const ::hwshqtb::gui::input_t& input) {
+        step_t step;
+        step.input = input;
+        step.device = false;
+        _input.push_back(step);
     }
 
     std::size_t im_pass_t::input_count() const noexcept {
@@ -67,18 +77,18 @@ namespace hwshqtb::ui {
         _input.clear();
     }
 
-    void im_pass_t::record_pointer(const ::hwshqtb::gui::interaction_t& in) noexcept {
-        _last_mouse = in.mouse;
-        _last_mouse_down = in.mouse_down;
-        _last_modifiers = in.modifiers;
+    void im_pass_t::record_pointer(const ::hwshqtb::gui::pointer_t& pointer) noexcept {
+        _last_mouse = pointer.position;
+        _last_buttons = pointer.buttons;
+        _last_modifiers = pointer.modifiers;
     }
 
     ::hwshqtb::gui::point_t im_pass_t::last_mouse() const noexcept {
         return _last_mouse;
     }
 
-    bool im_pass_t::last_mouse_down() const noexcept {
-        return _last_mouse_down;
+    ::hwshqtb::gui::mouse_button_t im_pass_t::last_buttons() const noexcept {
+        return _last_buttons;
     }
 
     std::uint32_t im_pass_t::last_modifiers() const noexcept {

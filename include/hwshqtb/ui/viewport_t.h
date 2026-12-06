@@ -31,9 +31,9 @@ namespace hwshqtb::ui {
     /// @par Painting
     /// paint_event() draws the SCROLL_VIEW_VIEWPORT frame and then paint_content(). The default
     /// paint_content() clips to destination_rect(), translates so that the content's source origin
-    /// lands on the destination's origin, and calls content()->paint(). A subclass that draws
-    /// something else overrides paint_content(). Item children (scroll bars, a header) are painted
-    /// after the content, in the ordinary widget child order.
+    /// lands on the destination's origin, and dispatches the content's paint pass (paint_tree()). A
+    /// subclass that draws something else overrides paint_content(). Item children (scroll bars, a
+    /// header) are painted after the content, in the ordinary widget child order.
     class HWSHQTB_UI_EXPORT viewport_t: public widget_t {
         OBJECT
 
@@ -48,12 +48,12 @@ namespace hwshqtb::ui {
         viewport_t& operator=(viewport_t&&) = delete;
 
         /// @brief The displayed item, or nullptr.
-        item_t* content() const noexcept;
+        item2d_t* content() const noexcept;
 
         /// @brief Install the item to display.
         /// @param content The content; nullptr clears it. The viewport does not own it.
         /// @note The content is not reparented: a caller that needs tree participation attaches it.
-        virtual void set_content(item_t* content);
+        virtual void set_content(item2d_t* content);
 
         /// @brief The shown content region.
         ::hwshqtb::gui::rect_t source_rect() const noexcept;
@@ -81,11 +81,11 @@ namespace hwshqtb::ui {
         virtual ::hwshqtb::gui::rect_t body_rect() const;
 
         /// @brief The rectangle in which @p child is shown: destination_rect() for the content,
-        ///        widget_t::items_rect() for every other item child.
+        ///        item2d_t::items_rect() for every other item child.
         /// @param child An item child of this widget.
         /// @note One rule for painting and hit testing: paint_item_children() and hit() both ask
         ///       this, so the content's pixels and the points it owns agree by construction.
-        ::hwshqtb::gui::rect_t items_rect(const item_t& child) const override;
+        ::hwshqtb::gui::rect_t items_rect(const item2d_t& child) const override;
 
     protected:
         /// @brief Draw the frame, then paint_content() — the viewport's OWN pixels.
@@ -102,15 +102,15 @@ namespace hwshqtb::ui {
         /// @brief Draw the content into destination_rect().
         /// @param painter The painter, translated to this widget and clipped to rect().
         /// @note The default clips to destination_rect(), translates so that source_rect()'s origin
-        ///       lands on destination_rect()'s origin, and calls content()->paint(). Subclasses that
-        ///       draw something else override this.
+        ///       lands on destination_rect()'s origin, and dispatches a paint event to content().
+        ///       Subclasses that draw something else override this.
         /// @note This is an EXTENSION POINT: it is the one seam through which a subclass replaces the
         ///       source-to-destination mapping without re-implementing the frame and the child pass.
         virtual void paint_content(::hwshqtb::gui::painter_t& painter);
 
     private:
         /// @brief The displayed item (guarded; not owned).
-        ::hwshqtb::metaobject::object_pointer_t<item_t> _content;
+        ::hwshqtb::metaobject::object_pointer_t<item2d_t> _content;
         /// @brief The shown content region, in content coordinates.
         ::hwshqtb::gui::rect_t _source{};
         /// @brief The explicit destination rectangle.

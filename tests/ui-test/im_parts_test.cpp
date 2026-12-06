@@ -2,16 +2,18 @@
 //
 //  1. ui::im_object_pool_t — take/reuse by id, the "keep the first type" job left to the caller,
 //     the pass clock the CALLER supplies, the idle boundary, clear(), and the traversal the
-//     focus/capture queries use;
+//     focus/cursor queries use;
 //  2. ui::group_stack_t — the procedural cursor (layout_t's dual): row advance, nested groups, the
 //     name prefix, and reset();
 //  3. ui::im_pass_t — one content-production pass: the batch with each claim in its own entry, the
 //     last pointer LEVEL, the previous-pass visit order the Tab ring reads, and the acquisition
 //     (write-back) log;
-//  4. ui::im_host_t — focus and capture are QUERIES over the controls' own item state, not a second
-//     store; the host integration (click -> focus, Tab, host focus loss, capture) did not change;
-//  5. collect() deletes a focused/captured control and the query answers null afterwards; a push
-//     button has no linked state, so a later control() gets default configuration again.
+//  4. ui::im_host_t — the inner focus is a QUERY over the controls' own widget state, while the pointer
+//     delivery cursor is the host's own (_active); the host integration (click -> focus, Tab, host
+//     focus loss) did not change;
+//  5. collect() deletes a focused control and a control the delivery cursor points at; both queries
+//     answer null afterwards; a push button has no linked state, so a later control() gets default
+//     configuration again.
 //
 // Everything is offscreen (image_t + painter_t); no window and no video subsystem are created.
 
@@ -32,9 +34,10 @@
 #include "hwshqtb/ui/im_host_t.h"
 #include "hwshqtb/ui/im_object_pool_t.h"
 #include "hwshqtb/ui/im_pass_t.h"
-#include "hwshqtb/ui/input_router_t.h"
+#include "hwshqtb/ui/world_t.h"
 #include "hwshqtb/ui/push_button_t.h"
 #include "hwshqtb/ui/widget_t.h"
+#include "step_dispatch_test.h"
 
 using namespace hwshqtb::gui;
 using namespace hwshqtb::metaobject;
@@ -61,9 +64,8 @@ const std::string_view button_type = push_button_t::static_meta_object.class_nam
 interaction_t press_in(point_t local) {
     interaction_t in;
     in.mouse = local;
-    in.mouse_down = true;
+    in.buttons = mouse_button_flag::LEFT;
     in.mouse_pressed = true;
-    in.hovered = true;
     return in;
 }
 
@@ -71,7 +73,6 @@ interaction_t release_in(point_t local) {
     interaction_t in;
     in.mouse = local;
     in.mouse_released = true;
-    in.hovered = true;
     return in;
 }
 
@@ -87,16 +88,15 @@ interaction_t tab_press(bool shift = false) {
 struct host_env_t {
     image_t image{ 240, 160 };
     painter_t painter{ image };
-    widget_t root;
-    im_host_t host;
-    input_router_t router;
+    ::hwshqtb::ui::world_t world;
+    widget_t& root = *new widget_t;
+    im_host_t& host = *new im_host_t;
     push_button_t* a = nullptr;
     push_button_t* b = nullptr;
     push_button_t* c = nullptr;
     push_button_t* d = nullptr;
 
-    host_env_t():
-        router(root) {
+    host_env_t() {
         painter.begin();
         root.set_geometry(rect_t{ 0, 0, 240, 160 });
         host.set_parent(&root);
@@ -108,6 +108,7 @@ struct host_env_t {
             (void)driven.control(button_type, "c");
             (void)driven.control(button_type, "d");
         });
+        world.add_item(&root);
         a = static_cast<push_button_t*>(host.widget(button_type, "a"));
         b = static_cast<push_button_t*>(host.widget(button_type, "b"));
         c = static_cast<push_button_t*>(host.widget(button_type, "c"));
@@ -119,7 +120,7 @@ struct host_env_t {
         d->set_focus_policy(focus_policy_enum::STRONG_FOCUS);
         d->set_enabled(false);
         // Rows: a {0,0,240,26}, b {0,30,...}, c {0,60,...}, d {0,90,...}.
-        host.render(painter);
+        paint_tree(host, painter, region_t{ painter.clip_rect() });
     }
 };
 
@@ -330,18 +331,17 @@ int main() {
         CHECK(pass.groups().layer().width == 240);
         CHECK(pass.previous().empty());
 
-        interaction_t first;
-        first.mouse = point_t{ 1, 2 };
-        first.mouse_down = true;
+        pointer_t first;
+        first.position = point_t{ 1, 2 };
+        first.buttons = mouse_button_flag::LEFT;
         first.modifiers = modifier_bits(modifier_flag::SHIFT);
-        interaction_t second;
-        second.mouse = point_t{ 3, 4 };
-        second.mouse_down = false;
+        pointer_t second;
+        second.position = point_t{ 3, 4 };
 
-        pass.push(first);
-        pass.push(second);
+        pass.push_pointer(first);
+        pass.push_pointer(second);
         CHECK(pass.input_count() == 2u);
-        CHECK(!pass.input(0).claimed);
+        CHECK(pass.input(0).device);
         CHECK(!pass.input(1).claimed);
         pass.input(1).claimed = true;
 
@@ -349,29 +349,26 @@ int main() {
         // attached to the second step's interaction (two parallel arrays drift here).
         pass.erase_input(0);
         CHECK(pass.input_count() == 1u);
-        CHECK(pass.input(0).input.mouse == point_t{ 3, 4 });
+        CHECK(pass.input(0).pointer.position == point_t{ 3, 4 });
         CHECK(pass.input(0).claimed);
 
         // begin() clears the claims of the steps that are about to be replayed, never the steps.
         pass.begin(240);
         CHECK(pass.input_count() == 1u);
         CHECK(!pass.input(0).claimed);
-        CHECK(pass.input(0).input.mouse == point_t{ 3, 4 });
+        CHECK(pass.input(0).pointer.position == point_t{ 3, 4 });
 
         // The snapshot takes the pointer LEVELS; a key step does not advance it (the host's rule).
         pass.record_pointer(first);
         CHECK(pass.last_mouse() == point_t{ 1, 2 });
-        CHECK(pass.last_mouse_down());
+        CHECK((pass.last_buttons() & mouse_button_flag::LEFT) != mouse_button_flag::NONE);
         CHECK(pass.last_modifiers() == modifier_bits(modifier_flag::SHIFT));
-        interaction_t key;
+        input_t key;
         key.key = 65;
         key.key_pressed = true;
-        key.mouse = point_t{ 9, 9 };
-        key.mouse_down = false;
-        key.modifiers = 0;
-        pass.push(key);
+        pass.push_input(key);
         CHECK(pass.last_mouse() == point_t{ 1, 2 });
-        CHECK(pass.last_mouse_down());
+        CHECK((pass.last_buttons() & mouse_button_flag::LEFT) != mouse_button_flag::NONE);
         CHECK(pass.input_count() == 2u);
 
         // The visit order of the open pass becomes previous() only at end().
@@ -411,7 +408,7 @@ int main() {
 
     // -----------------------------------------------------------------------
     // (4) Host integration: click -> inner focus, Tab moves it without wrapping, losing the host's
-    //     focus clears it, and capture is the controls' own item state.
+    //     focus clears it, and the pointer delivery cursor is the host's own single target.
     // -----------------------------------------------------------------------
     {
         host_env_t env;
@@ -421,94 +418,93 @@ int main() {
         CHECK(host.inner_focus() == nullptr);
         CHECK(host.captured_control() == nullptr);
 
-        // Click a: the press moves the inner focus before a's own interact(), and a consumed press
-        // takes the capture; the release gives it back.
-        CHECK(host.interact(press_in(point_t{ 10, 13 })));
-        CHECK(host.interact(release_in(point_t{ 10, 13 })));
-        host.render(env.painter);
-        CHECK(env.a->has_focus());
+        // Click a: the press moves the inner focus before a's own device_event(), and a consumed press
+        // points the host's delivery cursor at it; the release gives the cursor back.
+        CHECK(dispatch_step(host, press_in(point_t{ 10, 13 })));
+        CHECK(dispatch_step(host, release_in(point_t{ 10, 13 })));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
+        CHECK(env.a->focused());
         CHECK(host.inner_focus() == env.a);
-        CHECK(!env.b->has_focus());
+        CHECK(!env.b->focused());
         CHECK(host.captured_control() == nullptr);
-        CHECK(!env.a->captures_pointer());
 
-        // Host-driven capture: press (no release yet) makes a the owner the query reports.
-        CHECK(host.interact(press_in(point_t{ 10, 13 })));
-        host.render(env.painter);
-        CHECK(env.a->captures_pointer());
+        // A press stage with no release yet makes a the target the cursor query reports.
+        CHECK(dispatch_step(host, press_in(point_t{ 10, 13 })));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(host.captured_control() == env.a);
-        CHECK(host.interact(release_in(point_t{ 10, 13 })));
-        host.render(env.painter);
-        CHECK(!env.a->captures_pointer());
+        CHECK(dispatch_step(host, release_in(point_t{ 10, 13 })));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(host.captured_control() == nullptr);
 
         // Tab: a -> b (c is NO_FOCUS and never joins the chain); no wrapping at either end.
-        CHECK(host.interact(tab_press()));
-        host.render(env.painter);
-        CHECK(env.b->has_focus());
-        CHECK(!env.a->has_focus());
+        CHECK(dispatch_step(host, tab_press()));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
+        CHECK(env.b->focused());
+        CHECK(!env.a->focused());
         CHECK(host.inner_focus() == env.b);
-        CHECK(!host.interact(tab_press())); // b is the last: the host refuses the key
-        CHECK(host.interact(tab_press(true)));
-        host.render(env.painter);
-        CHECK(env.a->has_focus());
+        CHECK(!dispatch_step(host, tab_press())); // b is the last: the host refuses the key
+        CHECK(dispatch_step(host, tab_press(true)));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
+        CHECK(env.a->focused());
         CHECK(host.inner_focus() == env.a);
-        CHECK(!host.interact(tab_press(true))); // a is the first
+        CHECK(!dispatch_step(host, tab_press(true))); // a is the first
 
-        // Losing the HOST's item-level focus clears the whole inner level.
-        env.router.set_focus(&host);
-        CHECK(host.has_focus());
-        env.router.set_focus(nullptr);
-        CHECK(!host.has_focus());
-        CHECK(!env.a->has_focus());
+        // Losing the HOST's session focus (the world's cursor is the fact; the host stores no flag)
+        // clears the whole inner level through the focused_event the world dispatches.
+        env.world.set_focus(&host);
+        CHECK(env.world.focus_item() == &host);
+        env.world.set_focus(nullptr);
+        CHECK(env.world.focus_item() != &host);
+        CHECK(!env.a->focused());
         CHECK(host.inner_focus() == nullptr);
 
-        // The query reads the CONTROL's state, not a host copy: an item-level focus written by the
-        // router itself (which never goes through the host's sink) is what inner_focus() reports.
-        env.router.set_focus(env.a);
-        CHECK(env.a->has_focus());
+        // The query reads the CONTROL's state, not a host copy: a widget-level focus written by the
+        // world itself (which never goes through the host's sink) is what inner_focus() reports.
+        env.world.set_focus(env.a);
+        CHECK(env.a->focused());
         CHECK(host.inner_focus() == env.a); // a stored member would still be null here
-        env.router.set_focus(nullptr);
+        env.world.set_focus(nullptr);
         CHECK(host.inner_focus() == nullptr);
 
-        // The same rule for capture: the control's flag is the truth, the host stores no target.
-        CHECK(env.a->capture_pointer());
-        CHECK(env.a->captures_pointer());
+        // The cursor is the HOST's own single target: while a holds it, a press over b reaches no
+        // control as a press edge, so the query keeps answering a; the release clears it.
+        const rect_t b_bounds = env.b->geometry();
+        CHECK(dispatch_step(host, press_in(point_t{ 10, 13 })));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(host.captured_control() == env.a);
-        env.a->release_pointer();
-        CHECK(!env.a->captures_pointer());
+        CHECK(dispatch_step(host, press_in(point_t{ b_bounds.x() + 2, b_bounds.y() + 2 })));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
+        CHECK(host.captured_control() == env.a); // not stolen by a press on another control
+        CHECK(dispatch_step(host, release_in(point_t{ 10, 13 })));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(host.captured_control() == nullptr);
 
-        // One owner at a time: a new capture by another control supersedes the old one.
-        CHECK(env.a->capture_pointer());
-        CHECK(env.b->capture_pointer());
-        CHECK(!env.a->captures_pointer());
-        CHECK(env.b->captures_pointer());
-        CHECK(host.captured_control() == env.b);
-        env.b->release_pointer();
-        CHECK(host.captured_control() == nullptr);
+        // The press moved the inner focus (the click-focus rule); hand it back so the idle pass below
+        // starts from the section's shared state.
+        env.world.set_focus(&host);
+        env.world.set_focus(nullptr);
+        CHECK(host.inner_focus() == nullptr);
 
         // The idle pass keeps the controls and the queries stable.
-        host.render(env.painter);
-        CHECK(host.pass() == 7u);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
+        CHECK(host.pass() == 10u);
         CHECK(host.widget(button_type, "a") == env.a);
         CHECK(host.inner_focus() == nullptr);
         CHECK(host.captured_control() == nullptr);
     }
 
     // -----------------------------------------------------------------------
-    // (5) collect(): a focused/captured control that is not visited is deleted; both queries answer
-    //     null afterwards, and the surviving control is untouched.
+    // (5) collect(): a focused control and a control the delivery cursor points at are both deleted;
+    //     the queries answer null afterwards, and the surviving control is untouched.
     // -----------------------------------------------------------------------
     {
         host_env_t env;
         im_host_t& host = env.host;
         CHECK(env.a != nullptr && env.b != nullptr);
 
-        CHECK(host.interact(press_in(point_t{ 10, 13 })));
-        host.render(env.painter); // a is visited, focused and captured
-        CHECK(env.a->has_focus());
-        CHECK(env.a->captures_pointer());
+        CHECK(dispatch_step(host, press_in(point_t{ 10, 13 })));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() }); // a is visited, focused, the cursor target
+        CHECK(env.a->focused());
         CHECK(host.inner_focus() == env.a);
         CHECK(host.captured_control() == env.a);
 
@@ -517,7 +513,7 @@ int main() {
         host.set_frame_handler([](im_host_t& driven) {
             (void)driven.control(button_type, "b");
         });
-        host.render(env.painter); // a is not focusable-checked here: it is still visible/enabled
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() }); // a is not focusable-checked here: it is still visible/enabled
         CHECK(host.inner_focus() == env.a); // still the control's own state before the sweep
         CHECK(host.captured_control() == env.a);
 
@@ -526,7 +522,7 @@ int main() {
         CHECK(a_guard.data() == nullptr); // the host deleted it
         CHECK(host.inner_focus() == nullptr); // ... and the query no longer finds a focus
         CHECK(host.captured_control() == nullptr);
-        CHECK(!env.b->has_focus());
+        CHECK(!env.b->focused());
         CHECK(host.children().size() == 1u); // b survived; the unvisited a, c and d are gone
 
         // A later use of the same name creates a fresh control; a push button has no linked state, so
@@ -535,12 +531,15 @@ int main() {
             (void)driven.control(button_type, "a");
             (void)driven.control(button_type, "b");
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         push_button_t* const fresh = static_cast<push_button_t*>(host.widget(button_type, "a"));
         CHECK(fresh != nullptr);
         CHECK(fresh->object_name() == "a");
         CHECK(fresh->text() == "Button");
-        CHECK(host.inner_focus() == nullptr);
+        // The host remembered which control held the inner focus, so the rebuilt object gets it back
+        // (the world is asked for it: the request side of the two focus APIs).
+        CHECK(fresh->focused());
+        CHECK(host.inner_focus() == fresh);
         CHECK(host.captured_control() == nullptr);
     }
 

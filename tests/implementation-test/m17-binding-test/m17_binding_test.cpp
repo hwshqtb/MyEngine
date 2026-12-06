@@ -84,11 +84,10 @@ struct counting_binding_t {
 };
 
 // ---------------------------------------------------------------------------
-// Theme G (first half): an object-attached property reached through the meta layer. The property is
+// An object-attached property reached through the meta layer. The property is
 // an ordinary data-backed property with a notifier; property_t::from() is the one way to reach it as
-// a property handle. The notify subscription the deleted meta-layer hook used to install is written
-// by the class itself — the approved design, and the handle it returns must be kept (the handle IS
-// the registration).
+// a property handle. The notify subscription is written by the class itself, and the handle it
+// returns must be kept (the handle IS the registration).
 // ---------------------------------------------------------------------------
 
 /// tst_qproperty.cpp's MyQObject shape, reduced to one notifiable property.
@@ -127,8 +126,7 @@ private:
 META_OBJECT(bindable_object_t);
 
 /// The property is DECLARED BY THE BASE class; property_t::from() is handed the DERIVED object, so the
-/// resolution has to walk the meta-object chain (the old "inherited accessor" case, now an inherited
-/// property).
+/// resolution has to walk the meta-object chain (the inherited-property case).
 struct bindable_base_t : object_t {
     OBJECT
 public:
@@ -293,7 +291,7 @@ int main(int argc, char** argv) {
 
         // A cycling graph keeps raw dependency pointers in both directions, and each closure still
         // names the other property: break the cycle before the properties die. (The library's own
-        // registrations are safe either way since Theme M; the closures' captures are the caller's.)
+        // registrations are safe either way; the closures' captures are the caller's.)
         a.clear_binding();
         b.clear_binding();
     }
@@ -518,12 +516,12 @@ int main(int argc, char** argv) {
         CHECK(pointer.value().get<int*>() == &target);
         CHECK(*pointer.value().get<int*>() == 7);
 
-        struct holder {
+        struct holder_t {
             int value = 11;
         };
-        holder instance;
+        holder_t instance;
         property_t holder_pointer{ any_t(&instance) };
-        CHECK(holder_pointer.value().get<holder*>()->value == 11);
+        CHECK(holder_pointer.value().get<holder_t*>()->value == 11);
 
         property_t number{ any_t(9) };
         CHECK(number.value().get<int>() == 9);    // the stored value, read back
@@ -821,20 +819,20 @@ int main(int argc, char** argv) {
 
         // A type without operator== cannot be compared, so it always notifies (Qt's
         // has_operator_equal short-circuit does not apply).
-        struct uncomparable {
+        struct uncomparable_t {
             int value = 0;
         };
         property_t source{ any_t(1) };
-        property_t plain{ any_t(uncomparable{}) };
+        property_t plain{ any_t(uncomparable_t{}) };
         int plain_calls = 0;
         plain.set_binding([&]() {
             (void)source.value();                    // a real dependency, but a constant result
-            return any_t(uncomparable{ 7 });
+            return any_t(uncomparable_t{ 7 });
         });
         property_change_handler_t plain_handler = plain.on_value_changed([&] { ++plain_calls; });
         source.set_value(any_t(2));
         CHECK(plain_calls == 1);                     // same content, but no operator== -> notifies
-        CHECK(plain.value().get<uncomparable>().value == 7);
+        CHECK(plain.value().get<uncomparable_t>().value == 7);
     }
 
     // (17) Theme B: a handler that is destroyed while it runs is safe, and a handler may unregister

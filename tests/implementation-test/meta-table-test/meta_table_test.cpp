@@ -38,13 +38,13 @@ void check(bool ok, const char* what, int line) {
 /// (std::string_view is not a structural type, so define_static_array() is not an option here).
 inline constexpr std::size_t max_signatures = 96;
 
-struct signature_table {
+struct signature_table_t {
     std::array<std::string_view, max_signatures> items{ };
     std::size_t count = 0;
 };
 
-consteval signature_table all_member_signatures_ct() {
-    signature_table result;
+consteval signature_table_t all_member_signatures_ct() {
+    signature_table_t result;
     for (auto member : std::meta::members_of(^^object_t, std::meta::access_context::unchecked())) {
         if (!std::meta::is_function(member)) {
             continue;
@@ -66,7 +66,7 @@ consteval signature_table all_member_signatures_ct() {
 }
 
 std::vector<std::string> all_member_signatures() {
-    constexpr signature_table table = all_member_signatures_ct();
+    constexpr signature_table_t table = all_member_signatures_ct();
     std::vector<std::string> result;
     result.reserve(table.count);
     for (std::size_t i = 0; i < table.count; ++i) {
@@ -184,10 +184,10 @@ int main() {
     }
     CHECK(mismatches == 0);
 
-    // (4) object_t::arena() is gone — from the class, and therefore from every reflected table. It
-    // was a public, non-hidden method returning a detail:: type: the dynamic-meta arena used to leak
-    // into the callable API of every object. The arena is process-wide now and object_t does not own
-    // it, so nothing may resolve "arena()" any more (checked against the real table and against the
+    // (4) object_t::arena() is not part of the class, and therefore not part of any reflected table:
+    // a public, non-hidden method returning a detail:: type would leak the dynamic-meta arena into
+    // the callable API of every object. The arena is process-wide and object_t does not own it, so
+    // nothing may resolve "arena()" any more (checked against the real table and against the
     // full member list, hidden entries included).
     CHECK(!object_t::static_meta_object.method("arena()").is_valid());
     CHECK(std::find(all.begin(), all.end(), "arena()") == all.end());

@@ -20,18 +20,21 @@ namespace hwshqtb::gui {
 namespace hwshqtb::ui {
     /// @brief A check box: an indicator plus a one-line label, toggled by a click or by Space.
     ///
-    /// @par Persistent state versus the frame's event
+    /// @par Persistent state and the USER property
     /// checked is PERSISTENT state and has a setter (set_checked()), so a caller may keep the value
-    /// itself, write it back every frame and read only toggled — the per-frame result. toggled is the
-    /// class's property_trait_flag::USER property: true only on the frame this control changed the
-    /// checked state (and false on every other frame, and on a disabled control).
+    /// itself and write it back every frame. It is also the class's property_trait_flag::USER
+    /// property: the immediate host's control() returns the checked value, and because the property
+    /// is writable the host snapshots and restores it across passes. checked_changed(bool)
+    /// announces every real change, whatever its origin (a click, Space or set_checked()); there is
+    /// no separate event channel.
     ///
     /// @par The toggle state machine
     /// The check box is an interactive control, so its focus policy is focus_policy_enum::STRONG_FOCUS
     /// by default (a press focuses it and Tab reaches it).
-    ///  - press inside (interaction_t::mouse_pressed && hovered): remember the press, consume;
+    ///  - press inside (pointer_t::pressed with pointer_t::position inside rect()): remember the
+    ///    press, consume;
     ///  - while pressed: keep consuming, so the input does not fall through to the retained tree;
-    ///  - release inside: flip checked, emit toggled(checked) once and toggled_changed(true), consume;
+    ///  - release inside: flip checked through set_checked() (one checked_changed), consume;
     ///  - release outside: cancel the press, flip nothing, consume (the press was ours);
     ///  - Space press while the control holds the focus: flip exactly like a release inside; the
     ///    release edge of Space is consumed too, and every other key falls through;
@@ -45,9 +48,6 @@ namespace hwshqtb::ui {
         OBJECT
 
     public:
-        /// @brief The key code of Space (SDL_Keycode 32): with the focus it toggles the check box.
-        static constexpr int space_key = 32;
-
         /// @brief Construct a check box with no visual parent (the class registry's creation path).
         /// @note The text starts empty and the box is unchecked.
         check_box_t();
@@ -65,24 +65,18 @@ namespace hwshqtb::ui {
         /// @param text The new label; it is copied.
         void set_text(std::string_view text);
 
-        /// @brief Whether the check box is checked (the persistent state, not the frame's event).
-        /// @note The `checked` property; the writer is set_checked() and the notifier is toggled().
-        [[= ::hwshqtb::metaobject::make_property("checked", "set_checked", "toggled")]]
-        bool is_checked() const;
+        /// @brief Whether the check box is checked.
+        /// @note The `checked` property; the writer is set_checked() and the notifier is
+        ///       checked_changed(). It carries the USER trait: the immediate host's control() returns
+        ///       this value, and a writable USER property is what the host snapshots across passes.
+        [[= ::hwshqtb::metaobject::make_property("checked", "set_checked", "checked_changed", "", ::hwshqtb::metaobject::property_trait_flag::USER)]]
+        bool checked() const;
 
-        /// @brief Set the PERSISTENT checked state.
+        /// @brief Set the checked state.
         /// @param checked The new state; this is the setter the external-value model drives.
-        /// @note Emits toggled(checked) when the value actually changes (a state notification, whatever
-        ///       its origin), and does NOT raise the per-frame result: toggled() stays false, because
-        ///       the User event belongs to the user's own action only.
+        /// @note Emits checked_changed(checked) when the value actually changes (a state
+        ///       notification, whatever its origin).
         void set_checked(bool checked);
-
-        /// @brief Whether this frame toggled the checked state.
-        /// @return true only on the frame of the flipping release or Space press; false otherwise.
-        /// @note The class's User property (property_trait_flag::USER): the immediate host's control()
-        ///       returns exactly this value.
-        [[= ::hwshqtb::metaobject::make_property("toggled", "", "toggled_changed", "", ::hwshqtb::metaobject::property_trait_flag::USER)]]
-        bool toggled() const;
 
         /// @brief The natural size: the indicator, the spacing and the text, plus the style's padding.
         /// @return {2 * TEXT_PADDING + INDICATOR_SIZE + INDICATOR_SPACING + text width,
@@ -94,23 +88,25 @@ namespace hwshqtb::ui {
         ///       box below it overlaps the caption.
         ::hwshqtb::gui::extent_t minimum_size_hint() const override;
 
-        /// @brief Drive the toggle state machine one frame.
-        /// @param in The input snapshot, in this widget's local coordinates (the host maps it).
-        /// @return true while the control owns the input: on the press, while held, on the release,
-        ///         and on a Space press or release step while it holds the focus. Disabled: false.
-        bool interact(const ::hwshqtb::gui::interaction_t& in) override;
+        /// @brief Drive the pointer half of the toggle state machine (press and release).
+        /// @param event The pointer step; event->pointer().position is in this control's coordinates.
+        /// @note The accept bit answers whether the control owns the input: on the press, while held,
+        ///       and on the release. A disabled control consumes nothing.
+        void device_event(::hwshqtb::gui::device_event_t* event) override;
+
+        /// @brief Drive the keyboard half of the toggle state machine (Space).
+        /// @param event The input step; event->input() carries the key payload.
+        /// @note The accept bit answers whether the control owns the input: on a Space press or
+        ///       release step while it holds the focus. A disabled control consumes nothing.
+        void input_event(::hwshqtb::gui::input_event_t* event) override;
 
         /// @brief Emitted when set_text() actually changes the label.
         /// @param text The new label.
         SIGNAL(void text_changed(std::string_view text) const)
 
-        /// @brief Emitted when the control flips the checked state.
+        /// @brief Emitted when the checked state actually changes.
         /// @param checked The new checked state.
-        SIGNAL(void toggled(bool checked) const)
-
-        /// @brief Emitted when the per-frame result toggled changes (true on the flip frame).
-        /// @param toggled The new value of the User property.
-        SIGNAL(void toggled_changed(bool toggled) const)
+        SIGNAL(void checked_changed(bool checked) const)
 
     protected:
         /// @brief Draw the indicator and the label through default_style().
@@ -123,12 +119,13 @@ namespace hwshqtb::ui {
         std::string _text;
         /// @brief The persistent checked state (set_checked() writes it; a release or Space flips it).
         bool _checked = false;
-        /// @brief Whether the pointer was inside this control in the last interact().
+        /// @brief Whether the pointer was inside this control in the last device_event().
         bool _hovered = false;
-        /// @brief Whether a press inside is being held.
-        bool _pressed = false;
-        /// @brief Whether the checked state changed in the frame being driven (the User property).
-        bool _toggled = false;
+        /// @brief The press this control consumed is still held (its own down appearance).
+        /// @note The framework keeps no generic press state: press/release arrive as edges in the
+        ///       device_event_t, and the control derives its pressed feedback from the step it
+        ///       consumed.
+        bool _down = false;
     };
 }
 

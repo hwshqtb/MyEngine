@@ -1,37 +1,41 @@
 # 项目约定 {#conventions}
 
-> 这些约定是多年讨论的结论，新增代码一律遵守。旧文档已归档至 `doc/archive/`。
+> 这些约定是新增代码一律遵守的结论。
 
 ## 命名
 
 | 约定 | 示例 |
 |---|---|
-| **类名带 `_t`** | `object_t`、`property_t`、`widget_t`、`color_t` |
-| **文件名与类同名** | `object_t.h` / `src/object_t.cpp` |
-| **静态实例（命名常量、单例、默认对象）通过静态方法返回**，命名为 `xxx_<类名去掉 _t>` | `color_t::red_color()`、`color_t::white_color()`、`font_t::default_font()`、`widget_t::focus_widget()` |
+| **类名带 `_t`** | `object_t`、`property_t`、`widget_t`、`color_t`。**例外只有两类**：全局唯一实例的类不加后缀（`core_application`），注解类以 `_a` 结尾（`hidden_a`）。测试夹具、Qt 移植夹具与 `detail` 内部类同样遵守 |
+| **枚举按用途带后缀** | 可按位组合的 flag → `xxx_flag`，并配 `flag_t` 别名 `xxx_t`；一般枚举（不能用 `|`/`&` 组合）→ `xxx_enum`。枚举值本身不带后缀 | `qualifier_flag` / `qualifier_t`、`method_kind_enum`、`pixel_metric_enum` |
+| **trait 结构体与结果别名分开** | trait 结构体 `xxx_trait`（一个 trait 萃取多个东西时用 `xxx_traits`），结果别名 `xxx_t`；布尔 trait 用 `is_xxx_trait` + 变量模板 `is_xxx_v` | `unwrap_base_trait` / `unwrap_base_t`、`is_flag_trait` / `is_flag_v` |
+| **文件名与类同名** | `object_t.h` / `src/metaobject/object_t.cpp`（头在 `include/hwshqtb/<层>/` 下） |
+| **静态实例（命名常量、单例、默认对象）通过静态方法返回**，命名为 `xxx_<类名去掉 _t>` | `color_t::red_color()`、`color_t::white_color()`、`font_t::default_font()` |
 | 命名空间小写下划线 | `hwshqtb::metaobject`、`hwshqtb::gui`、`hwshqtb::ui` |
-| 内部实现放 `detail::`，**不导出** | `detail::core`、`detail::binding_scheduler` |
+| 内部实现放 `detail::`，**不导出** | `detail::core_t`、`detail::binding_scheduler_t` |
 
 **静态实例规则的原因**：C++ 禁止静态成员函数与同名的非静态成员函数共存（如 `color_t::red()` 既是通道访问器、又是命名色工厂）。统一用 `xxx_<类名>` 后缀后，**通道访问器保留自然名字（`red()`），工厂永远带类名后缀（`red_color()`）**，不会再撞名，且一眼能看出返回的是该类的一个实例。
 
 ## 控件状态与事件
 
-建模是成对的：
+建模只有一条规则：
 
 | 概念 | 是什么 |
 |---|---|
-| **USER 事件** | **改变状态的那个事件**（每类至多一个） |
-| **状态** | 它的 **`notifier` 指向的那个可写属性** |
+| **USER 属性** | 该类的**那个值**——即时宿主的 `control()` 返回它（每类至多一个） |
+| **状态** | **可写的 USER 属性**：宿主的状态仓库按它做快照与恢复 |
 
-两者不需要额外标记或约定——**链接就写在元数据里**（属性的 `notifier`）。下表是推论：
+下表是推论：
 
 | 规则 | 说明 |
 |---|---|
-| **顺着链接找状态** | 先取本类的 USER 事件，再找 notifier 解析到它的可写属性。通用状态快照就按这条链接来，不需要"哪些属性算状态"的白名单 |
-| **命令型事件没有状态** | 例：`push_button_t::clicked`。它仍是 USER 事件（是 `control()` 的结果通道），但没有属性链接它 → 零状态 → 快照不建条目 |
-| **什么不是状态** | 配置（`minimum` / `maximum`）、每趟由调用方给的（滚动偏移）、瞬态交互（焦点、指针捕获、光标位置）、布局给的（几何、可见、使能） |
+| **USER 属性 = `control()` 的返回值** | `control()` 读本类的 USER 属性；没有 USER 属性的类返回有效的 void any_t，表示"驱动完成、没有值" |
+| **可写 USER 属性就是状态** | 通用状态快照直接读/写它，不需要"哪些属性算状态"的白名单，也不需要 per-control 代码 |
+| **只读 USER 属性没有状态** | 例：`push_button_t` 的 `clicked`（只读，读为 `get_clicked()`，信号就是 `clicked`）。它仍是 USER 属性（`control()` 的返回值），但没有 setter → 零状态 → 快照不建条目 |
+| **什么不是状态** | 配置（`minimum` / `maximum`）、每趟由调用方给的（滚动偏移）、瞬态交互（焦点、指针游标、光标位置）、布局给的（几何），以及**非 USER** 的属性（`visible` / `enabled` / `focused` / `hovered` …） |
 
-**为什么**：即时宿主的状态仓库必须能为**任意控件**做快照而不写 per-control 代码。有了这条链接，规则就是"顺着 USER 事件找到状态"，而不是靠"声明类在谁之上""可写""非 USER"这类启发式去猜——猜出来的东西会在建模变化时静默失配。
+**为什么**：即时宿主的状态仓库必须能为**任意控件**做快照而不写 per-control 代码。规则只有一条"可写的 USER 属性即状态"，
+不靠"声明类在谁之上""notifier 指向哪个信号"这类启发式去猜——猜出来的东西会在建模变化时静默失配。
 
 **词汇**：`activated` 属于 item view（选中并激活），按钮用 `clicked`。不要混用。
 
@@ -51,9 +55,19 @@
 | 位置 | 内容 |
 |---|---|
 | 类首 | `META_*` / `OBJECT` 宏 |
-| `public:` | ① 构造 / 析构 / 拷贝移动（`= delete` 紧随其后）<br>② 类型与枚举（类内定义时）<br>③ 属性访问器——**成对，getter 在前、setter 在后**<br>④ 普通公开操作（常用在前）<br>⑤ 框架入口的覆写（`is_item` / `child_added` / `paint` / `hit` / `interact` / `event`）<br>⑥ 别的对象的**上报/落点入口**（非虚、成组、注释里写明调用方，例如「平台实现调用」「宿主落点」）<br>⑦ `SIGNAL` 声明（段末） |
-| `protected:` | ⑧ 事件处理器覆写，按固定顺序：`paint` → `hover` → `press` → `focus_change` → `geometry_change` → `size_constraint_change` → `content_change` → `data_change` → `rows_change` → `visible_change` → `enabled_change`<br>⑨ 供子类使用的钩子与工具 |
+| `public:` | ① 构造 / 析构 / 拷贝移动（`= delete` 紧随其后）<br>② 类型与枚举（类内定义时）<br>③ 属性访问器——**成对，getter 在前、setter 在后**<br>④ 普通公开操作（常用在前）<br>⑤ 框架入口的覆写（`is_item` / `child_added` / `hit` / `event`）<br>⑥ 别的对象的**上报/落点入口**（非虚、成组、注释里写明调用方，例如「平台实现调用」「宿主落点」）<br>⑦ `SIGNAL` 声明（段末） |
+| `protected:` | ⑧ 事件处理器与输入扩展点的覆写，按固定**声明顺序**排列（顺序约定，不是派发顺序，见下）：<br>· item / 控件层：`device_event` → `input_event` → `paint_event` → `hovered_event` → `focused_event` → `geometry_event` → `data_event` → `rows_event` → `visible_event` → `enabled_event`<br>· 宿主层（`world_t`）：`paint_event` → `timer_event` → `scroll_event` → `device_event` → `input_event` → `update_request_event` → `focus_out_event` → `leave_event` → `resize_event`（`widget_world_t` 覆写其中 `scroll_event` → `update_request_event` → `focus_out_event` → `leave_event` → `resize_event`，相对顺序相同）<br>· 窗口层（`window_t`）：`paint_event` → `update_request_event` → `resize_event` → `move_event` → `expose_event` → `close_event` → `key_press_event` → `focus_out_event` → `leave_event`<br>· 核心层：`object_t` 的 `timer_event` → `meta_call_event` → `dynamic_property_change_event` → `custom_event`；`event_loop_t` 的 `quit_event`<br>⑨ 供子类使用的钩子与工具 |
 | `private:` | ⑩ 私有辅助函数（按首次调用顺序）<br>⑪ 数据成员（按主题分组，组间空行） |
+
+⑧ 是**声明顺序约定**：同一个类里多个事件处理器按上面清单的相对先后排列，读代码时不必跳着找。它不要求一个
+类覆写清单里的每一项（只覆写一部分时，保持这些项之间的相对顺序即可），也不表示派发顺序——`event()` 按事件
+类型分派，例如 `world_t` 的 `update_request_event` 声明在 `scroll_event` 之后，`event()` 却最先分派它。
+清单里的处理器**一律声明在 `protected:` 段**；`event()` 是唯一的 `public` 分派入口。`paint_event` 在 item / 控件层
+同样是 `protected` 的处理器（由 `event()` 的 PAINT 分支分派）；`world_t::paint_event` / `window_t::paint_event` 是
+帧绘制入口（由持设备者直接调用，不经过 `event()`），作为公开入口留在 `public:`，不属于本清单。本行只约定处理器之间的相对顺序。
+
+按现状，宿主层与窗口层对 `resize_event` 的位置相反：`world_t` / `widget_world_t` 把它声明在
+`focus_out_event` / `leave_event` 之后，`window_t` 声明在二者之前。
 
 三条理由：
 
@@ -75,7 +89,7 @@
 
 ## 头文件交付
 
-库以头文件交付，没有 C++ 模块。**每个公共头必须自足**：单独 `#include` 它就能编译（`reflection.hpp` 曾因缺 `annotation.h` 破过这条）。消费者只 include 自己用到的头，不用伞头；往测试里加一个库名字时，必须同时加它的头。
+库以头文件交付，没有 C++ 模块。**每个公共头必须自足**：单独 `#include` 它就能编译；消费者只 include 自己用到的头，不用伞头；往测试里加一个库名字时，必须同时加它的头。
 
 ## 日志宏
 
@@ -94,8 +108,8 @@
 | 每个里程碑带一个覆盖验收标准的测试 | `tests/implementation-test/m*` |
 | **重构不得减少被改动测试的断言数** | 迁移是等价改写；被触碰的测试数字下降即失败。**其它测试不做计数核对** |
 | 无窗口/无显示器可运行 | GUI 测试一律离屏渲染 |
-| **构建验证只跑 `Release-shared`** | 只配 `build\GCC 16.2.0 x86_64-w64-mingw32 (ucrt64)-Release（METAOBJECT_SHARED=ON，即共享版 Release）`。不再验证四目录。<br>**例外**：怀疑问题只出现在静态链接或 Debug 语义（ODR、`constexpr` 求值、断言宏）时，单独指定再跑并说明理由 |
-| **不要过度测试：只验证被改动的那一部分** | 改什么就编译什么、跑什么：<br>· 改核心/跨层 → 跑 `ctest`（全部 80 个）<br>· 改某个测试或某个类 → **只跑该测试**<br>· 改渲染/事件循环/window → 才跑截图与 `--self-test`<br>· **不要求**每轮都跑全量 ctest、截图哈希、断言计数。截图与计数只在**确实被改动**时核对 |
+| **构建验证只跑 `Release-shared`** | 只配 `build\GCC 16.2.0 x86_64-w64-mingw32 (ucrt64)-Release（METAOBJECT_SHARED=ON，即共享版 Release）` 这一个构建目录。<br>**例外**：怀疑问题只出现在静态链接或 Debug 语义（ODR、`constexpr` 求值、断言宏）时，单独指定再跑并说明理由 |
+| **不要过度测试：只验证被改动的那一部分** | 改什么就编译什么、跑什么：<br>· 改核心/跨层 → 跑 `ctest`（全部 83 个）<br>· 改某个测试或某个类 → **只跑该测试**<br>· 改渲染/事件循环/window → 才跑截图与 `--self-test`<br>· **不要求**每轮都跑全量 ctest、截图哈希、断言计数。截图与计数只在**确实被改动**时核对 |
 
 **为什么**：全量验证每轮要跑几十秒到几分钟，而这些时间换来的信息在"只动了一个枚举值"时几乎为零。**把验证预算花在真正被改动的路径上**——该跑的一条不少，不该跑的一条不加。
 

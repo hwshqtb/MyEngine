@@ -1,8 +1,8 @@
-#ifndef HWSHQTB__METAOBJECT__EVENT_DISPATCHER_H
-#define HWSHQTB__METAOBJECT__EVENT_DISPATCHER_H
+#ifndef HWSHQTB__METAOBJECT__EVENT_DISPATCHER_T_H
+#define HWSHQTB__METAOBJECT__EVENT_DISPATCHER_T_H
 
-/// @file event_dispatcher.h
-/// @brief The event dispatcher event_dispatcher (QAbstractEventDispatcher equivalent): the posting
+/// @file event_dispatcher_t.h
+/// @brief The event dispatcher event_dispatcher_t (QAbstractEventDispatcher equivalent): the posting
 ///        queue plus the platform event-pump boundary.
 
 #include "event_t.h"
@@ -47,9 +47,9 @@ namespace hwshqtb::metaobject {
         /// @note Events over the cap stay queued for the next phase.
         std::size_t max_events{1024};
 
-        /// @brief Dispatch PAINT after every other event of the phase.
-        /// @note Only the PAINT entries pending when the dispatch pass starts are deferred; a PAINT
-        ///       posted DURING the phase belongs to the next one.
+        /// @brief Dispatch the frame request after every other event of the phase.
+        /// @note The frame requests (update_request_event_t) pending when the dispatch pass starts are
+        ///       deferred to its end; one posted DURING the phase belongs to the next one.
         bool paint_last{true};
 
         /// @brief Merge events of the same type for the same receiver. ONE switch for all types —
@@ -85,14 +85,14 @@ namespace hwshqtb::metaobject {
     /// @warning Dispatchers are **never destroyed** (thread-local pointers to heap objects): this
     ///          keeps @c ~object_t calls to remove_object() safe during static destruction as well.
     /// @sa event_loop_t
-    class HWSHQTB_EXPORT event_dispatcher {
+    class HWSHQTB_EXPORT event_dispatcher_t {
     public:
         /// @brief Get the calling thread's dispatcher.
         /// @return A reference to this thread's dispatcher: the replacement installed with
         ///         set_instance(), or the built-in software one, created on first use and never
         ///         destroyed.
         /// @note noexcept.
-        static event_dispatcher& instance() noexcept;
+        static event_dispatcher_t& instance() noexcept;
 
         /// @brief Get a thread's dispatcher (QAbstractEventDispatcher::instance(QThread*)).
         /// @param thread The thread whose dispatcher to read; nullptr asks for the calling thread.
@@ -100,7 +100,7 @@ namespace hwshqtb::metaobject {
         /// @note Unlike instance(), this does NOT fall back to the calling thread: a foreign thread
         ///       without a dispatcher answers nullptr, exactly like QAbstractEventDispatcher::instance.
         /// @note A thread_t that was never started has no data yet, so it answers nullptr too.
-        static event_dispatcher* instance(thread_t* thread) noexcept;
+        static event_dispatcher_t* instance(thread_t* thread) noexcept;
 
         /// @brief Replace the calling thread's dispatcher (QCoreApplication::setEventDispatcher).
         /// @param replacement The dispatcher to use; nullptr restores the built-in software
@@ -111,12 +111,12 @@ namespace hwshqtb::metaobject {
         /// @note The calling thread's event routing is updated with the replacement at once, so an
         ///       object created before or after the installation posts to the same dispatcher.
         /// @note noexcept.
-        static void set_instance(event_dispatcher* replacement) noexcept;
+        static void set_instance(event_dispatcher_t* replacement) noexcept;
 
         /// @brief The replacement installed on the calling thread, if any.
         /// @return The pointer passed to set_instance(), or nullptr.
         /// @note noexcept.
-        static event_dispatcher* replacement() noexcept;
+        static event_dispatcher_t* replacement() noexcept;
 
         /// @brief Start the platform side (QAbstractEventDispatcher::startingUp).
         /// @note Pure virtual: the base has no platform dependency. Called by the owner of the
@@ -171,9 +171,9 @@ namespace hwshqtb::metaobject {
         ///       is restored on return, including exceptional exits.
         /// @note At most @c phase.max_events events are dispatched and the phase stops once
         ///       @c phase.budget is spent; the remaining entries stay queued for the next phase.
-        /// @note A PAINT queued DURING the phase (for example update() from a resize handler) is
-        ///       left for the next phase; the paint_last pass dispatches only the paints that were
-        ///       pending when the pass started.
+        /// @note A frame request (update_request_event_t) queued DURING the phase (for example
+        ///       update() from a resize handler) is left for the next phase; the paint_last pass
+        ///       dispatches only the frame requests that were pending when the pass started.
         bool process_phase(process_events_type_t flags, const event_phase_t& phase);
 
         /// @brief Install a native event filter (QAbstractEventDispatcher::installNativeEventFilter).
@@ -193,6 +193,11 @@ namespace hwshqtb::metaobject {
         /// @note With compression on, the event is offered to the first pending event of the same
         ///       receiver, type and priority through event_t::merge_with(); when that returns true the
         ///       new event is deleted here and never enqueued.
+        /// @note An update_request_event_t is ALWAYS folded: when the receiver already has one pending
+        ///       request the new one is deleted and never enqueued (Qt QApplication::compressEvent),
+        ///       independent of the compression setting. A frame request is a level, not a fact, so
+        ///       delivering one per call would only repaint the same state several times. A request
+        ///       dispatched with send_event() never enters this queue and is not folded.
         void post_event(object_t* receiver, event_t* event, event_priority_enum priority = event_priority_enum::NORMAL);
 
         /// @brief Turn event compression on or off (QCoreApplication's event compression).
@@ -304,10 +309,10 @@ namespace hwshqtb::metaobject {
 
     private:
     protected:
-        event_dispatcher() = default;
-        virtual ~event_dispatcher() = default;
-        event_dispatcher(const event_dispatcher&) = delete;
-        event_dispatcher& operator=(const event_dispatcher&) = delete;
+        event_dispatcher_t() = default;
+        virtual ~event_dispatcher_t() = default;
+        event_dispatcher_t(const event_dispatcher_t&) = delete;
+        event_dispatcher_t& operator=(const event_dispatcher_t&) = delete;
 
         /// @brief Hand one raw platform message to the installed native event filters.
         /// @param message The platform message; never nullptr.
@@ -331,7 +336,7 @@ namespace hwshqtb::metaobject {
         bool wait_for_wakeup(std::chrono::milliseconds timeout) noexcept;
 
         /// @brief One entry of the posting queue.
-        struct entry {
+        struct entry_t {
             /// @brief Receiver.
             object_t* receiver = nullptr;
             /// @brief Event (owned).
@@ -358,6 +363,29 @@ namespace hwshqtb::metaobject {
         /// @return true when a native message was delivered.
         bool pump_system_events();
 
+        /// @brief Take the head of the posting queue, if any.
+        /// @param item Receives the taken entry.
+        /// @return true when an entry was taken; false when the queue was empty.
+        /// @note The queue is read outside the dispatch: the caller dispatches @p item and hands it
+        ///       back with requeue() when this round excludes it.
+        bool take_front(entry_t& item);
+
+        /// @brief Put a taken entry back at the tail of the posting queue (the next round owns it).
+        /// @param item The taken entry.
+        void requeue(entry_t item);
+
+        /// @brief Take the first queued entry that matches @p receiver and @p type.
+        /// @param item Receives the taken entry.
+        /// @param cursor The scan position; the search resumes here and a take leaves it unchanged,
+        ///        so an entry before the cursor is never revisited in the same call.
+        /// @param receiver The receiver to match; nullptr matches every receiver.
+        /// @param type The event type to match; event_type_enum::NONE matches every type.
+        /// @return true when an entry was taken; false when no later entry matches.
+        /// @note A DeferredDelete whose loop level has not been reached yet is skipped, not taken:
+        ///       requeueing it would spin forever.
+        bool take_matching(entry_t& item, std::size_t& cursor, object_t* receiver,
+                           event_type_enum type);
+
         /// @brief Reserve one native message in the platform's wait_native() for the next pump.
         /// @note Bounded by the platform; wake_up() cannot interrupt it. The reserved message is
         ///       delivered by the following pump_system_events(), never by the wait itself.
@@ -379,7 +407,7 @@ namespace hwshqtb::metaobject {
         /// @param flags Event-processing flags.
         /// @return true if it was dispatched (ownership of the entry is handled); false if it was
         ///         excluded for this round.
-        bool dispatch_one(const entry& item, process_events_type_t flags);
+        bool dispatch_one(const entry_t& item, process_events_type_t flags);
 
         /// @brief Whether a DeferredDelete must stay queued for an enclosing loop of the thread that
         ///        posted it (the same-thread loop-level rule).
@@ -402,7 +430,7 @@ namespace hwshqtb::metaobject {
 
         /// @brief Posting queue.
         /// @note Guarded by _mutex: it is written by other threads through post_event().
-        std::deque<entry> _queue;
+        std::deque<entry_t> _queue;
 
         /// @brief Registered timers, guarded by _mutex.
         std::vector<timer_entry_t> _timers;

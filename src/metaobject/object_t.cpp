@@ -3,7 +3,7 @@
 #include <hwshqtb/metaobject/meta_property_t.h>
 #include <hwshqtb/metaobject/core_application.h>
 #include <hwshqtb/metaobject/event_t.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/event_loop_t.h>
 #include <hwshqtb/metaobject/log.h>
 #include <hwshqtb/metaobject/object_pointer_t.h>
@@ -21,7 +21,7 @@ namespace hwshqtb::metaobject {
     namespace detail {
         /// @brief Internal node of one connection: reference counted, shared by the sender's and
         ///        the receiver's connection tables.
-        struct connection {
+        struct connection_t {
             /// @brief Connection type (Unique is a bit).
             connection_type_t type = connection_type_flag::AUTO;
             /// @brief Signal handle on the sender side.
@@ -50,7 +50,7 @@ namespace hwshqtb::metaobject {
 
         /// @brief Internal node of one event-filter relation: both sides hold a reference, and
         ///        destroying either side marks it dead.
-        struct event_filter_node {
+        struct event_filter_node_t {
             /// @brief The observed object.
             object_t* target = nullptr;
             /// @brief The filter object.
@@ -142,11 +142,11 @@ namespace hwshqtb::metaobject {
     }
 
     int object_t::start_timer(int milliseconds, bool repeating) {
-        return event_dispatcher::instance().register_timer(this, milliseconds, repeating);
+        return event_dispatcher_t::instance().register_timer(this, milliseconds, repeating);
     }
 
     void object_t::kill_timer(int timer_id) {
-        event_dispatcher::instance().unregister_timer(timer_id);
+        event_dispatcher_t::instance().unregister_timer(timer_id);
     }
 
     void object_t::timer_event(timer_event_t* e) {
@@ -274,7 +274,7 @@ namespace hwshqtb::metaobject {
                     // during the emission is skipped through its alive flag, and a connection added
                     // during the emission does not take part in it (Qt's activate() does not promise
                     // that either).
-                    const std::vector<std::shared_ptr<detail::connection>> snapshot = data->connections;
+                    const std::vector<std::shared_ptr<detail::connection_t>> snapshot = data->connections;
                     // destroyed(object_t*) carries ONE argument, so the erased view needs ONE handle:
                     // an empty span would make a typed sink index past its end. The alias is built the
                     // same way the SIGNAL macro builds them — capture() over std::ref — so this path
@@ -289,8 +289,8 @@ namespace hwshqtb::metaobject {
         // Event loop: drop every pending event posted to this object and every timer it owns. The
         // dispatcher is per thread and never destroyed, so this is safe during static destruction as
         // well. Unconditional: a bare object (no state block) can still own timers.
-        event_dispatcher::instance().remove_object(this);
-        event_dispatcher::instance().remove_timers_of(this);
+        event_dispatcher_t::instance().remove_object(this);
+        event_dispatcher_t::instance().remove_timers_of(this);
 
         if (data != nullptr) {
             // Event filters: unlink both directions (this object as target and as filter).
@@ -491,12 +491,7 @@ namespace hwshqtb::metaobject {
         }
         switch (event->type()) {
             case event_type_enum::META_CALL:
-                // Queued signal invocation: execute it through the slot handle carried by the event.
-                return static_cast<meta_call_event_t*>(event)->place_meta_call(*this);
-            case event_type_enum::DEFERRED_DELETE:
-                // The actual delete is performed by the dispatcher (see
-                // event_dispatcher::dispatch_one); accepting the event is enough here.
-                event->accept();
+                meta_call_event(static_cast<meta_call_event_t*>(event));
                 return true;
             case event_type_enum::TIMER:
                 // A timer tick: hand it to the virtual hook (QObject::timerEvent).
@@ -504,18 +499,30 @@ namespace hwshqtb::metaobject {
                 event->accept();
                 return true;
             case event_type_enum::DYNAMIC_PROPERTY_CHANGE:
-                // Nothing to do by default: accepting it is enough (Qt behaves the same).
-                event->accept();
+                dynamic_property_change_event(static_cast<dynamic_property_change_event_t*>(event));
                 return true;
             default:
                 break;
         }
+        // The USER range is the one exemption from "one handler per type": its ids are allocated at
+        // run time, so no statically named function can be the handler of one id. custom_event() is the
+        // only entry, and it receives every id of the range.
         if (static_cast<std::uint16_t>(event->type()) >= static_cast<std::uint16_t>(event_type_enum::USER)) {
             custom_event(event);
             return true;
         }
         event->ignore();
         return false;
+    }
+
+    void object_t::meta_call_event(meta_call_event_t* event) {
+        // Queued signal invocation: execute it through the slot handle carried by the event.
+        (void)event->place_meta_call(*this);
+    }
+
+    void object_t::dynamic_property_change_event(dynamic_property_change_event_t* event) {
+        // Nothing to do by default: accepting it is enough (Qt behaves the same).
+        event->accept();
     }
 
     void object_t::custom_event(event_t* event) {
@@ -539,7 +546,7 @@ namespace hwshqtb::metaobject {
                 }
             }
         }
-        auto node = std::make_shared<detail::event_filter_node>();
+        auto node = std::make_shared<detail::event_filter_node_t>();
         node->target = this;
         node->filter = filter;
         node->alive = true;
@@ -551,7 +558,7 @@ namespace hwshqtb::metaobject {
         if (filter == nullptr || _data == nullptr) {
             return;
         }
-        std::erase_if(_data->event_filters, [&](const std::shared_ptr<detail::event_filter_node>& node) {
+        std::erase_if(_data->event_filters, [&](const std::shared_ptr<detail::event_filter_node_t>& node) {
             if (!node || node->filter != filter) {
                 return false;
             }
@@ -581,7 +588,7 @@ namespace hwshqtb::metaobject {
 
     namespace {
         /// @brief One entry of the thread-local dispatch stack (backs object_t::sender()).
-        struct invoke_frame {
+        struct invoke_frame_t {
             object_t* sender = nullptr;
         };
 
@@ -590,12 +597,12 @@ namespace hwshqtb::metaobject {
         ///       object_t is destroyed during static destruction, when this thread's thread_local
         ///       objects may already be gone, and its destroyed() slot must still be able to dispatch
         ///       and to read sender().
-        thread_local std::vector<invoke_frame>* g_invoke_stack = nullptr;
+        thread_local std::vector<invoke_frame_t>* g_invoke_stack = nullptr;
 
         /// @brief The dispatch stack of this thread, created on first use.
-        std::vector<invoke_frame>& invoke_stack() {
+        std::vector<invoke_frame_t>& invoke_stack() {
             if (g_invoke_stack == nullptr) {
-                g_invoke_stack = new std::vector<invoke_frame>();
+                g_invoke_stack = new std::vector<invoke_frame_t>();
             }
             return *g_invoke_stack;
         }
@@ -603,7 +610,7 @@ namespace hwshqtb::metaobject {
 
     namespace detail {
         void push_invoke_frame(object_t* sender) {
-            invoke_stack().push_back(invoke_frame{ sender });
+            invoke_stack().push_back(invoke_frame_t{ sender });
         }
 
         void pop_invoke_frame() {
@@ -648,7 +655,7 @@ namespace hwshqtb::metaobject {
     }
 
     void object_t::dispatch_signal(const meta_method_t& signal, void** params, std::span<any_t> args,
-        const std::vector<std::shared_ptr<detail::connection>>& connections) const {
+        const std::vector<std::shared_ptr<detail::connection_t>>& connections) const {
         for (const auto& node : connections) {
             if (!node || !node->alive) {
                 continue;
@@ -887,7 +894,7 @@ namespace hwshqtb::metaobject {
                 }
             }
         }
-        auto node = std::make_shared<detail::connection>();
+        auto node = std::make_shared<detail::connection_t>();
         node->type = type;
         node->signal = signal;
         node->sender = this;
@@ -953,7 +960,7 @@ namespace hwshqtb::metaobject {
                 return { };
             }
         }
-        auto node = std::make_shared<detail::connection>();
+        auto node = std::make_shared<detail::connection_t>();
         node->type = type;
         node->signal = sig;
         node->sender = this;

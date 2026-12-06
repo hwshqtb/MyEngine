@@ -25,27 +25,28 @@
 //   │                          │                   │  │ rows ...               ││
 //   └──────────────────────────┴───────────────────┴─────────────────────────────┘
 //
-// Left: widget_window_t owns a root widget and an input_router_t. The router hit-tests the tree,
-// bubbles, keeps the implicit grab, and moves the keyboard focus; clicking a panel highlights it and
-// updates the readout, Tab moves the focus ring between the two retained push buttons. The routing
-// itself lives in the plain input_router_t class (tests/ui-test/input_router_test.cpp drives it
-// headless); widget_window_t only hands it the interaction step the window reported.
+// Left: widget_world_t owns a root widget; the world itself is the input session. It hit-tests the
+// tree, bubbles, keeps the implicit grab, and moves the keyboard focus; clicking a panel highlights it
+// and updates the readout, Tab moves the focus ring between the two retained push buttons. The routing
+// itself lives in world_t (tests/ui-test/world_session_test.cpp drives it headless); widget_world_t
+// only hands it the interaction step the window reported.
 //
 // Middle: a ui::im_host_t is an ITEM child of the root, laid out by the root's hbox_layout next to
 // the retained column. Its frame handler drives push_button_t controls through
-// control("push_button_t", name); the frame result is the button's `clicked` User property. It also
-// drives a check_box_t and a slider_t with the value the CALLER owns (the external-value model: the
-// demo keeps the value, feeds it every pass and only adopts the control's value when the User event
-// says the user changed it). The host participates in the ordinary item traversal (root -> im_host ->
-// its controls), and the router hit-tests it like any other item: a click over the immediate side
-// never reaches the retained widgets, and a click on the retained side never reaches the host.
-// --self-test proves exactly that.
+// control("push_button_t", name); for a button the USER property is `clicked`, the frame's command
+// result. It also drives a check_box_t and a slider_t with the value the CALLER owns (the
+// external-value model): their USER properties are the writable `checked` / `value` state, so
+// control() returns the control's current value, and the demo adopts it when it differs from the
+// caller's own (the user changed it). The host participates in the ordinary item traversal (root ->
+// im_host -> its controls), and the world hit-tests it like any other item: a click over the
+// immediate side never reaches the retained widgets, and a click on the retained side never reaches
+// the host. --self-test proves exactly that.
 //
 // Right: the control showcase — a group box with one of every single-value control, a tab widget with
 // two pages, a list view and a table view over ONE 100-row, four-column model (their rows are model
 // data, not items), a tree view over a hierarchical model (three roots, each with three children, each
 // with two leaves) and a scroll area whose content is taller than the viewport. All six are ordinary
-// widgets of the retained tree, so the router drives them too; --self-test clicks, types, keys and
+// widgets of the retained tree, so the world drives them too; --self-test clicks, types, keys and
 // wheels them through the same input path.
 //
 // Modes:
@@ -115,7 +116,7 @@
 #include "hwshqtb/ui/tree_view_t.h"
 #include "hwshqtb/ui/widget_t.h"
 #include "hwshqtb/gui/font_database_t.h"
-#include "hwshqtb/ui/widget_window_t.h"
+#include "hwshqtb/ui/widget_world_t.h"
 
 #if defined(_WIN32)
 // Win32 is included AFTER the project headers on purpose: windows.h defines a CONST macro that would
@@ -137,6 +138,9 @@ using hwshqtb::gui::load_image;
 using hwshqtb::gui::font_metrics_t;
 using hwshqtb::gui::gui_application_t;
 using hwshqtb::gui::interaction_t;
+using hwshqtb::gui::device_event_t;
+using hwshqtb::gui::input_event_t;
+using hwshqtb::gui::pointer_t;
 using hwshqtb::gui::margins_t;
 using hwshqtb::gui::mouse_button_flag;
 using hwshqtb::gui::painter_t;
@@ -178,7 +182,7 @@ using hwshqtb::ui::table_view_t;
 using hwshqtb::ui::tree_view_t;
 using hwshqtb::ui::vbox_layout_t;
 using hwshqtb::ui::widget_t;
-using hwshqtb::ui::widget_window_t;
+using hwshqtb::ui::widget_world_t;
 
 namespace {
     /// @brief Palette of the demo (one place, so the screenshot is easy to reason about).
@@ -221,15 +225,15 @@ namespace {
         std::string last_im = "-";
         /// @brief The immediate check box's checked value; the CALLER owns it and feeds it back.
         bool im_check_checked = false;
-        /// @brief How many times the immediate check box's User event fired.
+        /// @brief How many times the USER changed the immediate check box's state.
         int im_check_toggles = 0;
         /// @brief The immediate slider's value; the CALLER owns it and feeds it back.
         int im_slider_value = 30;
-        /// @brief How many times the immediate slider's User event fired.
+        /// @brief How many times the USER changed the immediate slider's value.
         int im_slider_changes = 0;
         /// @brief How many times the showcase line edit's edited commit signal fired.
         int showcase_line_edits = 0;
-        /// @brief How many times the showcase check box's toggled signal fired.
+        /// @brief How many times the showcase check box's checked_changed signal fired.
         int showcase_toggles = 0;
     };
 
@@ -285,17 +289,19 @@ namespace {
             return widget_t::size_hint();
         }
 
-        /// @brief Click handling: press inside -> grabbed; release inside -> selected + counted.
-        bool interact(const interaction_t& in) override {
-            if (!is_enabled()) {
-                return false;
+        /// @brief Pointer handling: press inside -> grabbed; release inside -> selected + counted.
+        void device_event(device_event_t* event) override {
+            const pointer_t& pointer = event->pointer();
+            if (!enabled()) {
+                return;
             }
-            if (in.hovered != _hovered) {
-                _hovered = in.hovered;
+            const bool inside = rect().contains(pointer.position);
+            if (inside != _hovered) {
+                _hovered = inside;
                 update();
             }
             bool consumed = false;
-            if (in.mouse_pressed && in.hovered) {
+            if (pointer.pressed && inside) {
                 _pressed = true;
                 consumed = true;
                 update();
@@ -303,10 +309,10 @@ namespace {
             if (_pressed) {
                 consumed = true; // keep the grab while the button is held
             }
-            if (in.mouse_released && _pressed) {
+            if (pointer.released && _pressed) {
                 _pressed = false;
                 consumed = true;
-                if (in.hovered) {
+                if (inside) {
                     ++_clicks;
                     if (_state != nullptr) {
                         _state->last_retained = _label;
@@ -316,7 +322,9 @@ namespace {
                 }
                 update();
             }
-            return consumed;
+            if (consumed) {
+                event->accept();
+            }
         }
 
     protected:
@@ -657,20 +665,29 @@ namespace {
             return _activations;
         }
 
-        bool interact(const interaction_t& in) override {
-            const bool was_clicked = clicked();
-            const bool consumed = push_button_t::interact(in);
-            if (!was_clicked && clicked()) {
+        /// @brief Count the activations of the pointer half; the button state machine is the base's.
+        void device_event(device_event_t* event) override {
+            const bool was_clicked = get_clicked();
+            push_button_t::device_event(event);
+            if (!was_clicked && get_clicked()) {
                 ++_activations;
             }
-            return consumed;
+        }
+
+        /// @brief Count the activations of the keyboard half; the button state machine is the base's.
+        void input_event(input_event_t* event) override {
+            const bool was_clicked = get_clicked();
+            push_button_t::input_event(event);
+            if (!was_clicked && get_clicked()) {
+                ++_activations;
+            }
         }
 
     protected:
         void paint_event(paint_event_t* event) override {
             painter_t& painter = event->painter();
             push_button_t::paint_event(event);
-            if (!has_focus()) {
+            if (!focused()) {
                 return;
             }
             painter.set_color(focus_ring_color);
@@ -1037,7 +1054,7 @@ namespace {
 
             // The host's rectangle is the boundary of everything the root draws for the immediate
             // side: the title, the focus rings and the two readout rows. The host paints only its
-            // controls, so its own paint() clip does not cover these decorations — this pass has to
+            // controls, so its own paint_event() clip does not cover these decorations — this pass has to
             // carry the same boundary itself, or a narrow middle column lets the readouts run over
             // the neighbouring controls column.
             painter.save();
@@ -1046,12 +1063,12 @@ namespace {
             painter.draw_text(point_t{ im_area.x() + 8, im_area.y() + metrics.ascent() + 10 },
                               "im_host_t");
 
-            // Focus feedback for the IM side: the controls' item-level has_focus() is mirrored by the
+            // Focus feedback for the IM side: the controls' widget-level focused() is mirrored by the
             // host, and a ring drawn just OUTSIDE a control's rectangle survives the host's own paint
             // (the root paints the panel before its item children).
             const widget_t* const im_buttons[] = { _im_ok, _im_cancel, _im_apply };
             for (const widget_t* const button : im_buttons) {
-                if (button == nullptr || !button->has_focus()) {
+                if (button == nullptr || !button->focused()) {
                     continue;
                 }
                 const rect_t row = button->geometry(); // group-local
@@ -1072,8 +1089,8 @@ namespace {
                          line_y },
                 "last: " + _state.last_im);
 
-            // The immediate host's check box and slider: their User events folded into the readout
-            // (the caller owns both values and feeds them back every pass).
+            // The immediate host's check box and slider: their USER property values folded into the
+            // readout (the caller owns both values and feeds them back every pass).
             painter.set_color(faint_text_color);
             painter.draw_text(point_t{ im_area.x() + 10, line_y - (metrics.line_height() + 6) },
                               "cb=" + std::to_string(_state.im_check_toggles) + " slider="
@@ -1151,10 +1168,10 @@ namespace {
                                   "retained: " + _state.last_retained + " ("
                                       + std::to_string(_state.retained_clicks) + "x)");
                 std::string focus = "-";
-                if (_focus_first != nullptr && _focus_first->has_focus()) {
+                if (_focus_first != nullptr && _focus_first->focused()) {
                     focus = "One";
                 }
-                else if (_focus_second != nullptr && _focus_second->has_focus()) {
+                else if (_focus_second != nullptr && _focus_second->focused()) {
                     focus = "Two";
                 }
                 painter.set_color(color_t::white_color());
@@ -1190,7 +1207,7 @@ namespace {
         }
 
     private:
-        /// @brief Drive one immediate control and fold its User property into the readout.
+        /// @brief Drive one immediate control and fold its USER property into the readout.
         /// @param slot Receives the control pointer (the root paints its focus ring).
         void drive_button(im_host_t& host, const char* object_name, const char* label,
                           push_button_t*& slot) {
@@ -1215,32 +1232,41 @@ namespace {
         }
 
         /// @brief Drive the immediate check box with the CALLER-owned value (the external model).
-        /// @note The demo keeps the value in demo_state_t, feeds it in every pass and only flips it
-        ///       when the control's User event says the USER toggled it.
+        /// @note The demo keeps the value in demo_state_t and feeds it in every pass; control() returns
+        ///       the box's checked state, and a value that differs from the caller's one is a change
+        ///       the USER made, which is adopted and counted.
         void drive_check(im_host_t& host) {
             if (auto* const box = static_cast<check_box_t*>(host.widget("check_box_t", "check"))) {
                 box->set_text("check_box_t");
                 box->set_checked(_state.im_check_checked); // the caller's value, every pass
             }
             const any_t value = host.control("check_box_t", "check");
-            if (value.is_initialized() && value.get<bool>()) {
-                _state.im_check_checked = !_state.im_check_checked; // the USER toggled it
+            if (!value.is_initialized()) {
+                return;
+            }
+            const bool checked = value.get<bool>();
+            if (checked != _state.im_check_checked) {
+                _state.im_check_checked = checked; // the USER changed the control's state
                 ++_state.im_check_toggles;
                 std::printf("[ui_demo] immediate check_box_t toggled (total %d)\n", _state.im_check_toggles);
             }
         }
 
         /// @brief Drive the immediate slider with the CALLER-owned value (the external model).
+        /// @note control() returns the slider's current value; a value that differs from the caller's
+        ///       own is a change the USER made, which is adopted and counted.
         void drive_slider(im_host_t& host) {
             if (auto* const slider = static_cast<slider_t*>(host.widget("slider_t", "slide"))) {
                 slider->set_range(0, 100);
                 slider->set_value(_state.im_slider_value); // the caller's value, every pass
             }
             const any_t value = host.control("slider_t", "slide");
-            if (value.is_initialized() && value.get<bool>()) {
-                if (auto* const slider = static_cast<slider_t*>(host.widget("slider_t", "slide"))) {
-                    _state.im_slider_value = slider->value(); // adopt the USER's value
-                }
+            if (!value.is_initialized()) {
+                return;
+            }
+            const int current = value.get<int>();
+            if (current != _state.im_slider_value) {
+                _state.im_slider_value = current; // adopt the USER's value
                 ++_state.im_slider_changes;
                 std::printf("[ui_demo] immediate slider_t changed (value %d, total %d)\n",
                             _state.im_slider_value, _state.im_slider_changes);
@@ -1335,7 +1361,7 @@ namespace {
 
         auto* const check = new check_box_t{ box };
         check->set_text("check_box_t");
-        check->connect("toggled(bool) const", [&root]() { ++root.state().showcase_toggles; });
+        check->connect("checked_changed(bool) const", [&root]() { ++root.state().showcase_toggles; });
         root.set_showcase_check(check);
 
         auto* const radio_first = new radio_button_t{ box };
@@ -1966,7 +1992,7 @@ namespace {
     /// stale.
     class wheel_burst_driver_t final: public object_t {
     public:
-        wheel_burst_driver_t(widget_window_t& window, demo_root_t& root, int ticks, bool content_point,
+        wheel_burst_driver_t(widget_world_t& window, demo_root_t& root, int ticks, bool content_point,
                              burst_target_enum target, std::string path, wheel_burst_result_t& result):
             _window(&window),
             _root(&root),
@@ -2005,8 +2031,8 @@ namespace {
                 core_application::quit();
                 return;
             }
-            const std::uint32_t id = _window->window_id();
-            const std::size_t frames = _window->painted_frame_count();
+            const std::uint32_t id = _window->window().window_id();
+            const std::size_t frames = _window->window().painted_frame_count();
             switch (_phase) {
             case 0:
                 if (frames < 1) {
@@ -2066,9 +2092,9 @@ namespace {
                 _result->area_global =
                     rect_t{ origin.x(), origin.y(), target->rect().width(), target->rect().height() };
                 _result->content = content_rect();
-                _result->window_size = _window->size();
+                _result->window_size = _window->window().size();
                 // Read the frame the loop just painted and presented; do NOT paint a new one.
-                _window->save_painted_frame(_result->path);
+                _window->window().save_painted_frame(_result->path);
                 _result->captured = true;
                 _result->completed = true;
                 // The reference: a FULL repaint of the same tree state. A correct fast path leaves
@@ -2082,7 +2108,7 @@ namespace {
                     _result->reference_path.erase(_result->reference_path.size() - extension.size());
                 }
                 _result->reference_path += "_ref" + (extension.empty() ? ".bmp" : extension);
-                _window->save_screenshot(_result->reference_path);
+                _window->window().save_screenshot(_result->reference_path);
                 const std::filesystem::path absolute =
                     std::filesystem::absolute(std::filesystem::path{ _result->path });
                 const std::filesystem::path absolute_reference =
@@ -2150,7 +2176,7 @@ namespace {
                                                                  : ::hwshqtb::gui::rect_t{};
         }
 
-        widget_window_t* _window = nullptr;
+        widget_world_t* _window = nullptr;
         demo_root_t* _root = nullptr;
         wheel_burst_result_t* _result = nullptr;
         int _timer = 0;
@@ -2165,8 +2191,8 @@ namespace {
 
 #if defined(_WIN32)
     /// @brief The Win32 HWND behind @p window (SDL's window property), or nullptr.
-    HWND win32_hwnd_of(const widget_window_t& window) {        SDL_Window* const sdl_window =
-            SDL_GetWindowFromID(static_cast<SDL_WindowID>(window.window_id()));
+    HWND win32_hwnd_of(const widget_world_t& window) {        SDL_Window* const sdl_window =
+            SDL_GetWindowFromID(static_cast<SDL_WindowID>(window.window().window_id()));
         if (sdl_window == nullptr) {
             return nullptr;
         }
@@ -2327,13 +2353,13 @@ namespace {
     /// @brief Drives the arbitration proof from timers on the library event loop.
     ///
     /// Each step pushes one synthetic event batch into SDL's queue and lets the REAL loop pump it, so
-    /// the platform half reports it to window_t (which records the input) and the host's router
+    /// the platform half reports it to window_t (which records the input) and the host's world
     /// dispatches the step to the item tree; a click over the immediate host is claimed by the host
     /// item itself. The loop runs for many rounds between two 60 ms steps, so a batch is always fully
     /// processed (and its pass painted) before the next step reads the counters.
     class self_test_driver_t final: public object_t {
     public:
-        self_test_driver_t(widget_window_t& window, demo_root_t& root, self_test_result_t& result):
+        self_test_driver_t(widget_world_t& window, demo_root_t& root, self_test_result_t& result):
             _window(&window),
             _root(&root),
             _result(&result) {
@@ -2350,7 +2376,7 @@ namespace {
 
     private:
         void step() {
-            const std::uint32_t id = _window->window_id();
+            const std::uint32_t id = _window->window().window_id();
             switch (_step) {
             case 0: {
                 // A click on the retained panel A. (4, 10) is inside panel A but outside its child A1
@@ -2379,20 +2405,20 @@ namespace {
                 break;
             }
             case 3:
-                _window->repaint(); // the pass that replays the batch into the host's controls
+                _window->window().repaint(); // the pass that replays the batch into the host's controls
                 _result->im_clicks = _root->state().im_clicks;
                 _result->last_im = _root->state().last_im;
                 _result->retained_clicks_after_im = _root->state().retained_clicks;
                 _result->last_retained_after_im = _root->state().last_retained;
                 break;
             case 4:
-                // Tab moves the retained focus ring (the router handles it before any delivery).
+                // Tab moves the retained focus ring (the world handles it before any delivery).
                 push_key_event(id, SDLK_TAB, true);
                 push_key_event(id, SDLK_TAB, false);
                 break;
             case 5:
-                _result->focus_on_first = _window->router() != nullptr
-                    && _window->router()->focus_item() == _root->first_focus_button();
+                _result->focus_on_first =
+                    _window->focus_item() == _root->first_focus_button();
                 _result->button_row_fills_column = _root->button_row_fills_column();
                 push_key_event(id, SDLK_TAB, true);   // first retained button -> second
                 push_key_event(id, SDLK_TAB, false);
@@ -2402,27 +2428,26 @@ namespace {
                 push_key_event(id, SDLK_TAB, false);
                 break;
             case 7:
-                _result->host_focused = _window->router() != nullptr
-                    && _window->router()->focus_item() == &_root->im()
-                    && _root->im().has_focus();
+                // The host is a focus STATION but stores no flag: the world's focus cursor is the fact.
+                _result->host_focused = _window->focus_item() == &_root->im();
                 push_key_event(id, SDLK_TAB, true);   // into the host: inner focus = first control
                 push_key_event(id, SDLK_TAB, false);
                 break;
             case 8:
                 _result->im_first_focused = im_button("im/ok") != nullptr
-                    && im_button("im/ok")->has_focus() && im_focused_count() == 1;
+                    && im_button("im/ok")->focused() && im_focused_count() == 1;
                 push_key_event(id, SDLK_TAB, true);   // inner: first -> second
                 push_key_event(id, SDLK_TAB, false);
                 break;
             case 9:
                 _result->im_second_focused = im_button("im/cancel") != nullptr
-                    && im_button("im/cancel")->has_focus() && im_focused_count() == 1;
+                    && im_button("im/cancel")->focused() && im_focused_count() == 1;
                 push_key_event(id, SDLK_TAB, true);   // inner: second -> third
                 push_key_event(id, SDLK_TAB, false);
                 break;
             case 10:
                 _result->im_third_focused = im_button("im/apply") != nullptr
-                    && im_button("im/apply")->has_focus() && im_focused_count() == 1;
+                    && im_button("im/apply")->focused() && im_focused_count() == 1;
                 push_key_event(id, SDLK_TAB, true);   // inner: third -> the host's check box
                 push_key_event(id, SDLK_TAB, false);
                 break;
@@ -2431,19 +2456,18 @@ namespace {
                 push_key_event(id, SDLK_TAB, false);
                 break;
             case 12:
-                push_key_event(id, SDLK_TAB, true);   // at the inner end: the host refuses, the router moves
+                push_key_event(id, SDLK_TAB, true);   // at the inner end: the host refuses, the world moves
                 push_key_event(id, SDLK_TAB, false);
                 break;
             case 13: {
-                // The host let the focus go: the router's focus is no longer the host and its inner
+                // The host let the focus go: the world's focus is no longer the host and its inner
                 // focus (and every ring) is cleared. Then click the showcase check box.
-                _result->host_left = _window->router() != nullptr
-                    && _window->router()->focus_item() != &_root->im() && !_root->im().has_focus()
+                _result->host_left = _window->focus_item() != &_root->im()
                     && im_focused_count() == 0;
                 auto* const check = _root->showcase_check();
                 if (check != nullptr) {
                     _result->radio_first_checked = _root->showcase_radio_first() != nullptr
-                        && _root->showcase_radio_first()->is_checked();
+                        && _root->showcase_radio_first()->checked();
                     const point_t point = check->map_to_global(point_t{ 6, 13 });
                     push_mouse_event(id, SDL_EVENT_MOUSE_MOTION, point, false);
                     push_mouse_event(id, SDL_EVENT_MOUSE_BUTTON_DOWN, point, true);
@@ -2453,7 +2477,7 @@ namespace {
             }
             case 14: {
                 auto* const check = _root->showcase_check();
-                _result->checkbox_checked = check != nullptr && check->is_checked();
+                _result->checkbox_checked = check != nullptr && check->checked();
                 _result->checkbox_toggles = _root->state().showcase_toggles;
                 // Click the second radio: the auto-exclusive selection must move to it.
                 auto* const radio = _root->showcase_radio_second();
@@ -2467,9 +2491,9 @@ namespace {
             }
             case 15: {
                 _result->radio_first_checked = _root->showcase_radio_first() != nullptr
-                    && _root->showcase_radio_first()->is_checked();
+                    && _root->showcase_radio_first()->checked();
                 _result->radio_second_checked = _root->showcase_radio_second() != nullptr
-                    && _root->showcase_radio_second()->is_checked();
+                    && _root->showcase_radio_second()->checked();
                 // Click the second tab of the tab widget (titles "tab 1"/"tab 2" are 46 px wide).
                 auto* const tabs = _root->showcase_tabs();
                 if (tabs != nullptr) {
@@ -2484,9 +2508,9 @@ namespace {
                 _result->tab_current = _root->showcase_tabs() != nullptr
                     ? _root->showcase_tabs()->current_index() : -1;
                 _result->tab_first_visible = _root->showcase_first_page() != nullptr
-                    && _root->showcase_first_page()->is_visible();
+                    && _root->showcase_first_page()->visible();
                 _result->tab_second_visible = _root->showcase_second_page() != nullptr
-                    && _root->showcase_second_page()->is_visible();
+                    && _root->showcase_second_page()->visible();
                 // Click the showcase slider in the middle of its groove: the press focuses it AND
                 // jumps the value to 50 (the click rule), then step it once with the keyboard (real
                 // key delivery to the clicked focus).
@@ -2539,7 +2563,7 @@ namespace {
                 // The frame counter is window_t::painted_frame_count() (one per painted frame), NOT
                 // the root's paint_event() count: a partial frame paints one pass per damaged
                 // rectangle, so the paint_event count would drift with the number of damage fragments.
-                _burst_start = _window->painted_frame_count();
+                _burst_start = _window->window().painted_frame_count();
                 {
                     auto* const panel = _root->panel_a();
                     const point_t point = panel->map_to_global(point_t{ 4, 10 });
@@ -2550,7 +2574,7 @@ namespace {
                 break;
             case 20:
                 _result->burst_frames =
-                    static_cast<int>(_window->painted_frame_count() - _burst_start);
+                    static_cast<int>(_window->window().painted_frame_count() - _burst_start);
                 _result->burst_events = 20;
                 // Click row 3 of the showcase list. The press is hit as an ITEM (the rows are model
                 // data, not items), moves the click focus onto the list, and the release lands on
@@ -2562,7 +2586,7 @@ namespace {
                     _result->list_rows = list->model() != nullptr ? list->model()->row_count() : 0;
                     _result->list_click_row = list->current_row();
                     _result->list_click_selected = list->is_row_selected(3);
-                    _result->list_click_focused = list->has_focus();
+                    _result->list_click_focused = list->focused();
                     _result->list_click_offset = list->scroll_offset().y();
                     // End moves the current row to the last row; the view scrolls it into view by
                     // itself (the last row is far outside the viewport).
@@ -2633,7 +2657,7 @@ namespace {
                 if (tree_view_t* const tree = _root->showcase_tree()) {
                     _result->tree_click_row = tree->current_row();
                     _result->tree_click_selected = tree->is_row_selected(0);
-                    _result->tree_click_focused = tree->has_focus();
+                    _result->tree_click_focused = tree->focused();
                     _result->tree_rows_collapsed = tree->visible_row_count();
                     if (demo_tree_model_t* const model = _root->showcase_tree_model()) {
                         // The NODE, not the row number: the index carries the model's own pointer.
@@ -2708,7 +2732,7 @@ namespace {
                 // without consuming the not-yet-dispatched input edge, and that WM_EXITSIZEMOVE
                 // tears the timer down.
                 if (HWND hwnd = win32_hwnd_of(*_window)) {
-                    auto& input = _window->input_state();
+                    auto& input = _window->window().input_state();
                     input.set_button(mouse_button_flag::LEFT, false);
                     input.reset_frame();
                     input.set_button(mouse_button_flag::LEFT, true);
@@ -2813,22 +2837,22 @@ namespace {
             return static_cast<push_button_t*>(_root->im().widget("push_button_t", name));
         }
 
-        /// @brief How many IM controls currently hold the item-level focus (their ring is visible).
+        /// @brief How many IM controls currently hold the session focus (their ring is visible).
         int im_focused_count() const {
             int count = 0;
             if (push_button_t* const ok = im_button("im/ok")) {
-                count += ok->has_focus() ? 1 : 0;
+                count += ok->focused() ? 1 : 0;
             }
             if (push_button_t* const cancel = im_button("im/cancel")) {
-                count += cancel->has_focus() ? 1 : 0;
+                count += cancel->focused() ? 1 : 0;
             }
             if (push_button_t* const apply = im_button("im/apply")) {
-                count += apply->has_focus() ? 1 : 0;
+                count += apply->focused() ? 1 : 0;
             }
             return count;
         }
 
-        widget_window_t* _window = nullptr;
+        widget_world_t* _window = nullptr;
         demo_root_t* _root = nullptr;
         self_test_result_t* _result = nullptr;
         int _timer = 0;
@@ -3019,7 +3043,7 @@ namespace {
                 return;
             }
             if (event->timer_id() == _repaint_timer) {
-                _root->update();   // widget_t::update() -> sink -> widget_window_t -> window_t::update()
+                _root->update();   // widget_t::update() -> sink -> widget_world_t -> window_t::update()
             }
         }
 
@@ -3073,7 +3097,7 @@ int main(int argc, char** argv) {
             const extent_t window_size = options.window_size.width() > 0
                 ? options.window_size
                 : extent_t{ 920, 1280 };
-            widget_window_t window{ "ui_demo", window_size };
+            widget_world_t window{ "ui_demo", window_size };
             auto* const root = new demo_root_t;
             build_tree(*root, system_font);
 
@@ -3082,10 +3106,10 @@ int main(int argc, char** argv) {
             // The CJK panel's line edit takes the focus, so its caret is part of the frame. The caret is
             // the visible proof that its x is the advance of the text before it: only the runs that use
             // the system font build this panel, so the hash-gated --screenshot has neither caret nor focus.
-            if (widget_t* const cjk = root->cjk_column(); cjk != nullptr && window.router() != nullptr) {
+            if (widget_t* const cjk = root->cjk_column(); cjk != nullptr) {
                 for (std::size_t index = 0; index < cjk->item_count(); ++index) {
                     if (auto* const edit = dynamic_cast<line_edit_t*>(cjk->item_at_index(index))) {
-                        window.router()->set_focus(edit);
+                        window.set_focus(edit);
                         break;
                     }
                 }
@@ -3105,7 +3129,7 @@ int main(int argc, char** argv) {
                 if (!options.screenshot_path.empty()) {
                     // Optional: capture the final frame, so the interaction state (selected panel,
                     // focus ring) can be inspected offline. Frame N, not the deterministic frame 0.
-                    window.save_screenshot(options.screenshot_path);
+                    window.window().save_screenshot(options.screenshot_path);
                     std::printf("[ui_demo] self-test: wrote %s\n", options.screenshot_path.c_str());
                 }
                 exit_code = report_self_test(result);
@@ -3119,7 +3143,7 @@ int main(int argc, char** argv) {
                 // the loop paints for it. The capture reads the presented pixels without repainting.
                 const bool table = options.table_burst > 0;
                 const int ticks = table ? options.table_burst : options.wheel_burst;
-                window.repaint();
+                window.window().repaint();
                 const std::string path = options.screenshot_path.empty()
                     ? (table ? "build/table_burst_" : "build/burst_") + std::to_string(ticks) + ".bmp"
                     : options.screenshot_path;
@@ -3137,11 +3161,11 @@ int main(int argc, char** argv) {
                 // The SAME interface, drawn with the platform's UI font: the deterministic capture above
                 // is a hash gate, so it must never depend on the machine, while this one exists to prove
                 // that a platform face really resolves and rasterises.
-                window.save_screenshot(options.screenshot_font_path);
+                window.window().save_screenshot(options.screenshot_font_path);
                 const std::filesystem::path absolute =
                     std::filesystem::absolute(std::filesystem::path{ options.screenshot_font_path });
                 std::printf("[ui_demo] wrote %s (%dx%d, frame 0, system font '%s')\n",
-                            absolute.string().c_str(), window.size().width(), window.size().height(),
+                            absolute.string().c_str(), window.window().size().width(), window.window().size().height(),
                             std::string(hwshqtb::gui::font_database_t::instance().default_family()).c_str());
                 // The CJK column's global rectangle: the caller crops exactly this region out of the BMP
                 // and counts its ink, which is the only machine-independent proof that the platform face
@@ -3160,10 +3184,11 @@ int main(int argc, char** argv) {
                                 metrics.advance(0x4E2D),
                                 metrics.text_extent("\xE4\xB8\xAD\xE6\x96\x87\xE6\xB5\x8B\xE8\xAF\x95").width());
                     for (std::size_t index = 0; index < cjk->item_count(); ++index) {
-                        const auto* const child = cjk->item_at_index(index);
-                        if (child == nullptr) {
+                        const auto* const item = cjk->item_at_index(index);
+                        if (item == nullptr || !item->is_item2d()) {
                             continue;
                         }
+                        const auto* const child = static_cast<const hwshqtb::ui::item2d_t*>(item);
                         const point_t child_origin = child->map_to_global(point_t{});
                         std::printf("[ui_demo]   cjk child %zu: x=%d y=%d w=%d h=%d\n", index,
                                     child_origin.x(), child_origin.y(), child->rect().width(),
@@ -3172,10 +3197,11 @@ int main(int argc, char** argv) {
                     // The immediate-mode host's inner controls (OK / Cancel / Apply): the same rectangle
                     // evidence, so a caller can crop each caption out of the BMP and check it.
                     for (std::size_t index = 0; index < root->im().item_count(); ++index) {
-                        const auto* const child = root->im().item_at_index(index);
-                        if (child == nullptr) {
+                        const auto* const item = root->im().item_at_index(index);
+                        if (item == nullptr || !item->is_item2d()) {
                             continue;
                         }
+                        const auto* const child = static_cast<const hwshqtb::ui::item2d_t*>(item);
                         const point_t child_origin = child->map_to_global(point_t{});
                         std::printf("[ui_demo]   im child %zu: x=%d y=%d w=%d h=%d\n", index,
                                     child_origin.x(), child_origin.y(), child->rect().width(),
@@ -3184,19 +3210,22 @@ int main(int argc, char** argv) {
                     // The showcase column and its bands (list / table / tree): the same rectangle
                     // evidence, so a caller can crop the title band and row 0 out of the BMP.
                     for (std::size_t i = 0; i < root->item_count(); ++i) {
-                        const auto* const child = root->item_at_index(i);
-                        if (child == nullptr) {
+                        const auto* const item = root->item_at_index(i);
+                        if (item == nullptr || !item->is_item2d()) {
                             continue;
                         }
+                        const auto* const child = static_cast<const hwshqtb::ui::item2d_t*>(item);
                         const point_t o = child->map_to_global(point_t{});
                         std::printf("[ui_demo] root child %zu: x=%d y=%d w=%d h=%d children=%zu\n", i,
                                     o.x(), o.y(), child->rect().width(), child->rect().height(),
                                     child->item_count());
                         for (std::size_t j = 0; j < child->item_count(); ++j) {
-                            const auto* const grandchild = child->item_at_index(j);
-                            if (grandchild == nullptr) {
+                            const auto* const grandchild_item = child->item_at_index(j);
+                            if (grandchild_item == nullptr || !grandchild_item->is_item2d()) {
                                 continue;
                             }
+                            const auto* const grandchild =
+                                static_cast<const hwshqtb::ui::item2d_t*>(grandchild_item);
                             const point_t g = grandchild->map_to_global(point_t{});
                             std::printf("[ui_demo]   child %zu.%zu: x=%d y=%d w=%d h=%d\n", i, j, g.x(),
                                         g.y(), grandchild->rect().width(), grandchild->rect().height());
@@ -3207,15 +3236,15 @@ int main(int argc, char** argv) {
             else if (!options.screenshot_path.empty()) {
                 // Deterministic single frame: save_screenshot() paints frame 0 with a fresh painter,
                 // reads the pixels back and writes the BMP. No loop, no show() and no interaction.
-                window.save_screenshot(options.screenshot_path);
+                window.window().save_screenshot(options.screenshot_path);
                 const std::filesystem::path absolute =
                     std::filesystem::absolute(std::filesystem::path{ options.screenshot_path });
                 std::printf("[ui_demo] wrote %s (%dx%d, frame 0, retained clicks %d, immediate clicks %d)\n",
-                            absolute.string().c_str(), window.size().width(), window.size().height(),
+                            absolute.string().c_str(), window.window().size().width(), window.window().size().height(),
                             root->retained_clicks(), root->im_clicks());
             } else {
                 demo_pump_t pump{ *root, options.duration_ms };
-                window.show();
+                window.window().show();
                 exit_code = core_application::exec();
                 std::printf(
                     "[ui_demo] event loop returned %d; painted %d frame(s), retained clicks %d, "

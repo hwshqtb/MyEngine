@@ -1,25 +1,25 @@
 #include "hwshqtb/gui/image_t.h"
 
 #include "detail/bmp.h"
-#include "detail/offscreen_surface.h"
+#include "detail/offscreen_surface_t.h"
 
 #include <stdexcept>
 #include <utility>
 
 namespace hwshqtb::gui {
-    struct image_t::impl {
+    struct image_t::impl_t {
         /// @brief Allocate @p size pixels (the surface validates the extent and throws on failure).
-        explicit impl(extent_t size): surface(size) { }
+        explicit impl_t(extent_t size): surface(size) { }
 
         /// @brief The offscreen surface: pixels, software renderer and engine.
-        detail::offscreen_surface surface;
+        detail::offscreen_surface_t surface;
     };
 
     image_t::image_t(int width, int height) {
         if (width <= 0 || height <= 0) {
             throw std::invalid_argument("image_t: the extent must be positive");
         }
-        _impl = std::make_unique<impl>(extent_t{ width, height });
+        _impl = std::make_unique<impl_t>(extent_t{ width, height });
     }
 
     image_t::image_t(extent_t size):

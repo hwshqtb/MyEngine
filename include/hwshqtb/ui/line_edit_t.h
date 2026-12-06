@@ -31,23 +31,24 @@ namespace hwshqtb::ui {
     /// @brief A single-line text editor: UTF-8 text, a caret, a selection and keyboard editing.
     ///
     /// @par The text input channel
-    /// Characters come ONLY from interaction_t::text_input — the UTF-8 text the platform delivered for
+    /// Characters come ONLY from input_t::text_input — the UTF-8 text the platform delivered for
     /// that step (keyboard layout and input method applied). They are never derived from key codes:
-    /// a key code names a physical key, not a character. Because the bitmap font only has glyphs for
-    /// printable ASCII (font_t covers 32..126), every other codepoint is DROPPED on insertion: the
-    /// control cannot display what the font cannot draw.
+    /// a key code names a physical key, not a character. Every codepoint the input carries is
+    /// ACCEPTED on insertion; only CONTROL characters are dropped, because they would corrupt the
+    /// single-line layout. The font decides what can be DRAWN (the bitmap face has glyphs for
+    /// printable ASCII only), never what the text model may hold.
     ///
     /// @par State and model
     /// _text is a UTF-8 byte string; the caret and the selection anchor are BYTE indices kept on
-    /// code-point boundaries, so an edit never splits a multi-byte sequence. set_text() is the
-    /// external write: it emits text_changed() (a state notification) and never edited()/the User
-    /// event. The control's own edits emit text_changed() AND edited() and raise the per-frame
-    /// result. The User property is text_changed — the same event that names text's notifier — so
-    /// the generic state store finds text as this control's state; edited is the ordinary commit
-    /// signal.
+    /// code-point boundaries, so an edit never splits a multi-byte sequence. text carries the USER
+    /// trait: the immediate host's control() returns the text, and because the property is writable
+    /// the host snapshots and restores it across passes. set_text() is the external write and emits
+    /// text_changed() (a state notification); the control's own edits emit text_changed() AND
+    /// edited(), the commit notification for a user edit.
     ///
     /// @par Editing (with the focus)
-    ///  - printable ASCII from the text input is inserted at the caret; a selection is REPLACED first;
+    ///  - every non-control codepoint from the text input is inserted at the caret; a selection is
+    ///    REPLACED first;
     ///  - Backspace removes the previous code point, Delete the next one (a selection is removed first);
     ///  - Left/Right move the caret (Shift extends the selection), Home/End go to the line bounds;
     ///  - Ctrl+A selects everything;
@@ -60,9 +61,9 @@ namespace hwshqtb::ui {
     ///    clipboard;
     ///  - NO blinking caret: the caret is a plain one-pixel line whenever the widget has the focus
     ///    (there is no timer in this layer);
-    ///  - NO input-method integration beyond accepting the delivered text: the bitmap font has no
-    ///    glyphs outside ASCII and there is no candidate window, so an IME's composed text would
-    ///    mostly be dropped.
+    ///  - NO input-method integration beyond accepting the delivered text: there is no candidate
+    ///    window, and the bitmap face has no glyphs outside ASCII, so an IME's composed text is
+    ///    stored but mostly not drawn.
     ///
     /// @par Painting
     /// The frame, the text, the selection and the caret are drawn by default_style() (LINE_EDIT_FRAME,
@@ -82,15 +83,17 @@ namespace hwshqtb::ui {
         explicit line_edit_t(widget_t* parent);
 
         /// @brief The text (UTF-8 bytes).
-        /// @note The `text` property; the writer is set_text() and the notifier text_changed().
-        [[= ::hwshqtb::metaobject::make_property("text", "set_text", "text_changed")]]
+        /// @note The `text` property; the writer is set_text() and the notifier is text_changed().
+        /// @note The property carries the USER trait: the immediate host's control() returns the
+        ///       text, and a writable USER property is what the host snapshots across passes.
+        [[= ::hwshqtb::metaobject::make_property("text", "set_text", "text_changed", "", ::hwshqtb::metaobject::property_trait_flag::USER)]]
         std::string_view text() const;
 
         /// @brief Replace the whole text (the external write).
         /// @param text The new UTF-8 text; it is copied.
         /// @note Emits text_changed() when the value really changes (a state notification), moves the
-        ///       caret to the end, clears the selection, and never emits edited() nor raises the
-        ///       User event: those belong to the user's own edits.
+        ///       caret to the end, clears the selection, and never emits edited(): that one belongs to
+        ///       the user's own edits.
         void set_text(std::string_view text);
 
         /// @brief The display mode (NORMAL by default).
@@ -128,15 +131,6 @@ namespace hwshqtb::ui {
         /// @brief Clear the text (same state changes as set_text("") plus a caret reset).
         void clear();
 
-        /// @brief Whether this frame had an edit made by the USER.
-        /// @return true only on a frame where the text input, Backspace or Delete changed the text;
-        ///         false on every other frame, including frames whose value came from set_text().
-        /// @note The class's User property: the immediate host's control() returns exactly this
-        ///       value. Its name is text_changed, the event text's notifier points at, so the generic
-        ///       state store links the text property to this event.
-        [[= ::hwshqtb::metaobject::make_property("text_changed", "", "", "", ::hwshqtb::metaobject::property_trait_flag::USER)]]
-        bool text_changed() const;
-
         /// @brief The natural size: the displayed text width plus the style padding, at least
         ///        LINE_EDIT_WIDTH, and one line height plus the vertical padding.
         ::hwshqtb::gui::extent_t size_hint() const override;
@@ -148,11 +142,12 @@ namespace hwshqtb::ui {
         ///       already comes from the engine's line height.
         ::hwshqtb::gui::extent_t minimum_size_hint() const override;
 
-        /// @brief Drive the keyboard editing state machine one frame.
-        /// @param in The input snapshot, in this widget's local coordinates (the host maps it).
-        /// @return true when the control consumed the step (text input or a recognised key while it
-        ///         holds the focus); false otherwise (no focus, disabled, or a read-only edit key).
-        bool interact(const ::hwshqtb::gui::interaction_t& in) override;
+        /// @brief Drive the keyboard editing state machine one frame (the event form of input()).
+        /// @param event The input step; event->input() carries the text/key payload.
+        /// @note The accept bit answers whether the control consumed the step (text input or a
+        ///       recognised key while it holds the focus); it stays false otherwise (no focus,
+        ///       disabled, or a read-only edit key).
+        void input_event(::hwshqtb::gui::input_event_t* event) override;
 
         /// @brief Emitted whenever the text changes, whatever the source (the user or set_text()).
         /// @param text The new text.
@@ -175,8 +170,8 @@ namespace hwshqtb::ui {
         void paint_event(paint_event_t* event) override;
 
     private:
-        /// @brief Apply an edit the USER made: store the text, move the caret, raise the event and
-        ///        emit text_changed() + edited().
+        /// @brief Apply an edit the USER made: store the text, move the caret and emit
+        ///        text_changed() + edited().
         /// @param updated The new text.
         /// @param cursor The caret after the edit (a code-point boundary).
         void edit_text(std::string updated, std::size_t cursor);
@@ -226,8 +221,6 @@ namespace hwshqtb::ui {
         echo_mode_enum _mode = echo_mode_enum::NORMAL;
         /// @brief Whether editing is disabled.
         bool _read_only = false;
-        /// @brief Whether this frame had a user edit (the User property).
-        bool _edited = false;
         /// @brief How many PIXELS of the display text are scrolled out on the left.
         /// @note Pixels, not cells: with a proportional face every code point has its own advance, so
         ///       "whole cells" does not exist any more. The caret is kept inside the content area by

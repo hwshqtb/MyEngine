@@ -51,7 +51,7 @@ namespace hwshqtb::ui {
     /// @par Signals
     /// current_changed() fires whenever current_index() really changes: adding the first page
     /// (-1 -> 0), selecting another page, removing the current page (the nearest one becomes current)
-    /// and removing the last page (-1). It is a state notification; the widget declares no User
+    /// and removing the last page (-1). It is a state notification; the widget declares no USER
     /// property.
     class HWSHQTB_UI_EXPORT tab_widget_t: public widget_t {
         OBJECT
@@ -109,11 +109,17 @@ namespace hwshqtb::ui {
         /// @note With no page the answer is {0, 0}, like size_hint().
         ::hwshqtb::gui::extent_t minimum_size_hint() const override;
 
-        /// @brief Drive the tab bar click and the keyboard.
-        /// @param in The input snapshot, in this widget's local coordinates.
-        /// @return true when the widget consumed the step (a click on the tab bar, or a handled key
-        ///         while it holds the focus); false otherwise.
-        bool interact(const ::hwshqtb::gui::interaction_t& in) override;
+        /// @brief Drive the tab bar click (the pointer half of the event form).
+        /// @param event The pointer step; event->pointer().position is in this widget's coordinates.
+        /// @note The accept bit answers whether the widget consumed the step (a press on the tab bar,
+        ///       and the release that belongs to it).
+        void device_event(::hwshqtb::gui::device_event_t* event) override;
+
+        /// @brief Drive the tab selection keyboard (the plane-less half of the event form).
+        /// @param event The input step; event->input() carries the key payload.
+        /// @note The accept bit answers whether the widget consumed a handled key while it holds the
+        ///       focus.
+        void input_event(::hwshqtb::gui::input_event_t* event) override;
 
         /// @brief Emitted when the current page index really changes.
         /// @param index The new current index (-1 when no page is current).
@@ -131,7 +137,7 @@ namespace hwshqtb::ui {
         ///       the new content rectangle and hides the others again.
         /// @note Hidden from the meta-info like the base hook.
         [[= ::hwshqtb::metaobject::make_hidden()]]
-        void geometry_change_event(geometry_change_event_t* event) override;
+        void geometry_event(geometry_event_t* event) override;
 
     private:
         /// @brief One page and its tab title.

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "hwshqtb/gui/painter_t.h"
+#include "detail/focus_traversal.h"
 #include "hwshqtb/metaobject/object_t.h"
 #include "hwshqtb/metaobject/register_object.h"
 #include "hwshqtb/ui/scroll_bar_t.h"
@@ -63,7 +64,7 @@ namespace hwshqtb::ui {
         update_layout();
     }
 
-    void scroll_view_t::set_content(item_t* content) {
+    void scroll_view_t::set_content(item2d_t* content) {
         if (content == viewport_t::content()) {
             return;
         }
@@ -81,14 +82,14 @@ namespace hwshqtb::ui {
             }
             content->set_parent(this);
         }
-        item_t* const previous = viewport_t::content();
+        item2d_t* const previous = viewport_t::content();
         viewport_t::set_content(content);
         delete previous; // the view owns its content (Qt's QScrollArea::setWidget)
         update_layout();
     }
 
     ::hwshqtb::gui::extent_t scroll_view_t::content_extent() const {
-        const item_t* const shown = viewport_t::content();
+        const item2d_t* const shown = viewport_t::content();
         if (shown == nullptr) {
             return ::hwshqtb::gui::extent_t{};
         }
@@ -149,9 +150,9 @@ namespace hwshqtb::ui {
             bounds.x(),
             bounds.y(),
             std::max(0, bounds.width()
-                           - (_vertical_bar->is_visible() ? vertical_thickness : 0)),
+                           - (_vertical_bar->visible() ? vertical_thickness : 0)),
             std::max(0, bounds.height()
-                           - (_horizontal_bar->is_visible() ? horizontal_thickness : 0)),
+                           - (_horizontal_bar->visible() ? horizontal_thickness : 0)),
         };
     }
 
@@ -164,22 +165,23 @@ namespace hwshqtb::ui {
         return content_extent().width() > viewport_width;
     }
 
-    void scroll_view_t::ensure_visible(item_t* item) {
-        item_t* const shown = viewport_t::content();
+    void scroll_view_t::ensure_visible(item2d_t* item) {
+        item2d_t* const shown = viewport_t::content();
         if (shown == nullptr || item == nullptr) {
             return;
         }
         // The item's top-left in the CONTENT's coordinates: accumulate the geometry origins on the
         // way up to (and excluding) the content.
         ::hwshqtb::gui::point_t position{};
-        const item_t* current = item;
+        const item2d_t* current = item;
         while (current != shown) {
             ::hwshqtb::metaobject::object_t* const parent = current->parent();
-            if (parent == nullptr || !parent->is_item()) {
+            if (parent == nullptr || !parent->is_item()
+                || !static_cast<item_t*>(parent)->is_item2d()) {
                 return; // the item does not live inside the content
             }
             position += current->geometry().top_left();
-            current = static_cast<const item_t*>(parent);
+            current = static_cast<const item2d_t*>(parent);
         }
         const ::hwshqtb::gui::rect_t destination = destination_rect();
         ::hwshqtb::gui::point_t offset = scroll_offset();
@@ -199,7 +201,7 @@ namespace hwshqtb::ui {
     }
 
     ::hwshqtb::gui::extent_t scroll_view_t::size_hint() const {
-        const item_t* const shown = viewport_t::content();
+        const item2d_t* const shown = viewport_t::content();
         if (shown == nullptr) {
             return ::hwshqtb::gui::extent_t{};
         }
@@ -229,28 +231,11 @@ namespace hwshqtb::ui {
     }
 
     bool scroll_view_t::any_bar_visible() const {
-        return _vertical_bar->is_visible() || _horizontal_bar->is_visible();
+        return _vertical_bar->visible() || _horizontal_bar->visible();
     }
 
     bool scroll_view_t::content_has_focus() const {
-        const item_t* const shown = viewport_t::content();
-        if (shown == nullptr) {
-            return false;
-        }
-        std::vector<const item_t*> pending{ shown };
-        while (!pending.empty()) {
-            const item_t* const item = pending.back();
-            pending.pop_back();
-            if (item->has_focus()) {
-                return true;
-            }
-            for (std::size_t index = 0; index < item->item_count(); ++index) {
-                if (const item_t* const child = item->item_at_index(index)) {
-                    pending.push_back(child);
-                }
-            }
-        }
-        return false;
+        return detail::subtree_has_focus(viewport_t::content());
     }
 
     void scroll_view_t::set_child_geometry_silently(widget_t& widget,
@@ -265,7 +250,7 @@ namespace hwshqtb::ui {
     }
 
     void scroll_view_t::place_content() {
-        item_t* const shown = viewport_t::content();
+        item2d_t* const shown = viewport_t::content();
         if (shown == nullptr) {
             return;
         }
@@ -353,7 +338,7 @@ namespace hwshqtb::ui {
             body.width(),
             horizontal_thickness,
         };
-        if (_vertical_bar->is_visible() != show_vertical) {
+        if (_vertical_bar->visible() != show_vertical) {
             _vertical_bar->set_visible(show_vertical);
         }
         if (_vertical_bar->geometry() != vertical_geometry) {
@@ -372,7 +357,7 @@ namespace hwshqtb::ui {
             _vertical_bar->set_value(_vertical_offset);
         }
 
-        if (_horizontal_bar->is_visible() != show_horizontal) {
+        if (_horizontal_bar->visible() != show_horizontal) {
             _horizontal_bar->set_visible(show_horizontal);
         }
         if (_horizontal_bar->geometry() != horizontal_geometry) {
@@ -506,22 +491,23 @@ namespace hwshqtb::ui {
         sync_bar_value(*_vertical_bar, _vertical_offset);
     }
 
-    void scroll_view_t::geometry_change_event(geometry_change_event_t* event) {
-        widget_t::geometry_change_event(event); // the widget layer's re-layout and frame request
+    void scroll_view_t::geometry_event(geometry_event_t* event) {
+        widget_t::geometry_event(event); // the widget layer's re-layout and frame request
         update_layout();                        // ... then the scroll state follows the new rectangle
     }
 
-    bool scroll_view_t::interact(const ::hwshqtb::gui::interaction_t& in) {
-        if (!is_enabled()) {
-            return false;
+    void scroll_view_t::input_event(::hwshqtb::gui::input_event_t* event) {
+        const ::hwshqtb::gui::input_t& in = event->input();
+        if (!enabled()) {
+            return;
         }
         update_layout(); // keep the ranges current before acting on them
 
         if (in.key != 0) {
             // The view owns the keys only while IT holds the focus; a focused control inside the
             // content is the more specific target and keeps its keys.
-            if (!has_focus() || content_has_focus() || !any_bar_visible()) {
-                return false;
+            if (!focused() || content_has_focus() || !any_bar_visible()) {
+                return;
             }
             ::hwshqtb::gui::point_t offset = scroll_offset();
             bool handled = true;
@@ -556,16 +542,17 @@ namespace hwshqtb::ui {
                 handled = false;
             }
             if (!handled) {
-                return false;
+                return;
             }
             if (in.key_pressed) {
                 set_scroll_offset(offset);
             }
-            return true; // the view owns the key, change or not
+            event->accept(); // the view owns the key, change or not
+            return;
         }
 
         if (in.wheel.x() == 0 && in.wheel.y() == 0) {
-            return false; // a plain mouse step belongs to the bars and the content
+            return; // a bare modifier step carries no wheel: nothing for this view
         }
         const int step = default_style().pixel_metric(pixel_metric_enum::SCROLL_WHEEL_STEP);
         const ::hwshqtb::gui::point_t before = scroll_offset();
@@ -573,7 +560,9 @@ namespace hwshqtb::ui {
         offset.set_x(offset.x() + in.wheel.x() * step); // a wheel to the right scrolls right
         offset.set_y(offset.y() - in.wheel.y() * step); // a wheel away from the user scrolls up
         set_scroll_offset(offset);
-        return scroll_offset() != before; // consume only a step that actually moved
+        if (scroll_offset() != before) { // consume only a step that actually moved
+            event->accept();
+        }
     }
 
     META_OBJECT(scroll_view_t);

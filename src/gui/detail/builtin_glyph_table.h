@@ -4,9 +4,8 @@
 /// @file detail/builtin_glyph_table.h
 /// @brief Internal: the 5x7 bitmap glyph table of the built-in face, and the one accessor over it.
 ///
-/// Two callers need this data and it must stay ONE table: the built-in font engine (rasterisation, the
-/// paint path) and font_metrics_t::glyph_rows() (the public accessor the tests assert exact glyph
-/// shapes with). The table therefore lives here, in the internal header both include.
+/// The built-in font engine is the only consumer: it turns a table row into the 8-bit coverage mask the
+/// paint path draws. The table lives here, in the internal header that engine includes.
 
 #include <array>
 #include <cstdint>

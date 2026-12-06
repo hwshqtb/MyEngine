@@ -1,7 +1,7 @@
 add_subdirectory(demo)
 add_subdirectory(hello_gui)
 
-# W1/W2: the retained host demo — widget_window_t + nested coloured panels arranged by layouts, with
+# W1/W2: the retained host demo — widget_world_t + nested coloured panels arranged by layouts, with
 # --screenshot.
 add_subdirectory(ui_demo)
 
@@ -15,3 +15,6 @@ add_subdirectory(audio_demo)
 if(METAOBJECT_SHARED)
     add_subdirectory(plugin)
 endif()
+
+# W7: the frame-driven world demo — world_t + timer_event + a 2D content root.
+add_subdirectory(game_demo)

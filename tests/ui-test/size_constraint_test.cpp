@@ -1,4 +1,4 @@
-// The hard size constraints of item_t and the effective_*() triple a layout asks:
+// The hard size constraints of item2d_t and the effective_*() triple a layout asks:
 //   preferred = clamp(max(sizeHint, minimumSizeHint), minimumSize, maximumSize)
 //   minimum   = max(minimumSizeHint, minimumSize), bounded by maximumSize
 //   maximum   = maximumSize
@@ -8,7 +8,7 @@
 // what the formula that existed before the hard constraints did.
 //
 // Sections (1)-(11) are the API itself; (12) is the re-layout/repaint request every real change
-// makes and every no-op does not. No window and no video subsystem: widget_t and item_t are pure
+// makes and every no-op does not. No window and no video subsystem: widget_t and item2d_t are pure
 // offscreen code, like the other ui tests.
 
 #include <cstddef>
@@ -20,12 +20,12 @@
 #include "hwshqtb/gui/geometry.h"
 #include "hwshqtb/gui/interaction_t.h"
 #include "hwshqtb/gui/painter_t.h"
-#include "hwshqtb/ui/item_t.h"
+#include "hwshqtb/ui/item2d_t.h"
 #include "hwshqtb/ui/layout_t.h"
 #include "hwshqtb/ui/widget_t.h"
 
 using namespace hwshqtb::gui;
-using hwshqtb::ui::item_t;
+using hwshqtb::ui::item2d_t;
 using hwshqtb::ui::layout_t;
 using hwshqtb::ui::unbounded_extent;
 using hwshqtb::ui::widget_t;
@@ -46,22 +46,22 @@ void check(bool ok, const char* what, int line) {
 #define CHECK(...) check((__VA_ARGS__), #__VA_ARGS__, __LINE__)
 
 /// The interface contract: the const accessors are noexcept value getters.
-static_assert(std::is_same_v<decltype(std::declval<const item_t&>().minimum_size()), extent_t>);
-static_assert(std::is_same_v<decltype(std::declval<const item_t&>().maximum_size()), extent_t>);
-static_assert(noexcept(std::declval<const item_t&>().minimum_size()));
-static_assert(noexcept(std::declval<const item_t&>().maximum_size()));
-static_assert(noexcept(std::declval<const item_t&>().has_fixed_size()));
-static_assert(noexcept(std::declval<const item_t&>().fixed_size()));
-static_assert(std::is_same_v<decltype(std::declval<const item_t&>().fixed_size()), extent_t>);
-static_assert(std::is_same_v<decltype(std::declval<const item_t&>().effective_size_hint()),
+static_assert(std::is_same_v<decltype(std::declval<const item2d_t&>().minimum_size()), extent_t>);
+static_assert(std::is_same_v<decltype(std::declval<const item2d_t&>().maximum_size()), extent_t>);
+static_assert(noexcept(std::declval<const item2d_t&>().minimum_size()));
+static_assert(noexcept(std::declval<const item2d_t&>().maximum_size()));
+static_assert(noexcept(std::declval<const item2d_t&>().has_fixed_size()));
+static_assert(noexcept(std::declval<const item2d_t&>().fixed_size()));
+static_assert(std::is_same_v<decltype(std::declval<const item2d_t&>().fixed_size()), extent_t>);
+static_assert(std::is_same_v<decltype(std::declval<const item2d_t&>().effective_size_hint()),
                              extent_t>);
-static_assert(std::is_same_v<decltype(std::declval<const item_t&>().effective_minimum_size()),
+static_assert(std::is_same_v<decltype(std::declval<const item2d_t&>().effective_minimum_size()),
                              extent_t>);
-static_assert(std::is_same_v<decltype(std::declval<const item_t&>().effective_maximum_size()),
+static_assert(std::is_same_v<decltype(std::declval<const item2d_t&>().effective_maximum_size()),
                              extent_t>);
 
 /// @brief A widget whose CONTENT opinion is the given hint, with a custom minimum hint.
-/// @note The opinion is what a control reports; the hard constraints live on item_t and are never
+/// @note The opinion is what a control reports; the hard constraints live on item2d_t and are never
 ///       read by these overrides.
 class sized_widget_t final: public widget_t {
 public:
@@ -84,7 +84,7 @@ private:
 };
 
 /// @brief A minimal NON-widget item: the constraint API is the ITEM contract, not a widget one.
-class item_probe_t final: public item_t {
+class item_probe_t final: public item2d_t {
 public:
     explicit item_probe_t(extent_t hint) noexcept:
         _hint(hint) { }
@@ -97,8 +97,8 @@ public:
         return extent_t{};
     }
 
-    item_t* hit(point_t local) const override {
-        return rect().contains(local) ? const_cast<item_probe_t*>(this) : nullptr;
+    item2d_t* hit(const ray_t& ray) const override {
+        return rect().contains(ray.pixel_origin()) ? const_cast<item_probe_t*>(this) : nullptr;
     }
 
 private:
@@ -373,7 +373,7 @@ int main() {
 
         // Both axes pinned, but at different sizes: false.
         widget.set_fixed_height(25);
-        widget.set_maximum_height(60);  // the height is no longer pinned
+        widget.set_maximum_height(60);  // widen the maximum: the height is no longer fixed
         CHECK(widget.minimum_size() == extent_t{ 40, 25 });
         CHECK(widget.maximum_size() == extent_t{ 40, 60 });
         CHECK(!widget.has_fixed_size());

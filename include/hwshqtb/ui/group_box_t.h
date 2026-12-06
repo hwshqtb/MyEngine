@@ -29,7 +29,7 @@ namespace hwshqtb::ui {
     ///
     /// @par Passive
     /// The group box itself is not focusable (its focus policy stays no_focus), consumes no
-    /// interaction and declares no User property: it is decoration plus layout. Its children keep
+    /// interaction and declares no USER property: it is decoration plus layout. Its children keep
     /// their own focus and events.
     ///
     /// @par Deliberately absent: checkable

@@ -40,8 +40,7 @@ namespace hwshqtb::metaobject {
         return (row != nullptr) ? static_cast<std::string_view>(row->type) : std::string_view{};
     }
 
-    meta_type_t meta_property_t::type(const object_t& obj) const {
-        (void)obj; // the registry is process-wide; the argument is kept for source compatibility
+    meta_type_t meta_property_t::type() const {
         return resolved_type();
     }
 
@@ -165,14 +164,14 @@ namespace hwshqtb::metaobject {
         // itself is the match (the compile-time pick_overload rule). An arity of 1 compares the
         // parameter with the property's type at two levels: `exact_only` is the fine level; the
         // second pass also accepts a parameter whose bare spelling matches.
-        struct match_result {
+        struct match_result_t {
             /// @brief The unique candidate of the level, or an invalid handle.
             meta_method_t method;
             /// @brief Whether the level that would have answered holds several candidates.
             bool ambiguous = false;
         };
         auto match_scope = [&](const meta_object_t* scope, std::size_t arity,
-                               bool exact_only) -> match_result {
+                               bool exact_only) -> match_result_t {
             const meta_info_t& scope_info = scope->info();
             index_t candidate = index_npos;
             std::size_t hits = 0;
@@ -258,7 +257,7 @@ namespace hwshqtb::metaobject {
             // have answered is ambiguous.
             const auto attempt = [&](std::size_t arity) -> bool {
                 for (const meta_object_t* scope = _owner; scope != nullptr; scope = scope->super_class()) {
-                    const match_result exact = match_scope(scope, arity, true);
+                    const match_result_t exact = match_scope(scope, arity, true);
                     if (exact.ambiguous) {
                         ambiguous = true;
                         report_ambiguity();
@@ -271,7 +270,7 @@ namespace hwshqtb::metaobject {
                     if (arity == 0) {
                         continue;   // no type to compare: one level per class
                     }
-                    const match_result bare = match_scope(scope, arity, false);
+                    const match_result_t bare = match_scope(scope, arity, false);
                     if (bare.ambiguous) {
                         ambiguous = true;
                         report_ambiguity();

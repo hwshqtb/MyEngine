@@ -144,7 +144,7 @@ namespace hwshqtb::metaobject {
     /// There is **one** loop implementation, run under one of two pump policies: the application loop
     /// drains native platform messages as well as posted events, a worker loop drains posted events
     /// only. A native pump belongs to the thread that owns the platform integration (the main
-    /// thread), so a worker thread must never call event_dispatcher::process_events().
+    /// thread), so a worker thread must never call event_dispatcher_t::process_events().
     enum class loop_pump_enum : std::uint8_t {
         /// @brief The main thread: native platform messages plus posted events.
         SYSTEM_AND_POSTED,
@@ -154,7 +154,7 @@ namespace hwshqtb::metaobject {
 
     /// @brief Event type (QEvent::Type).
     /// @note The numbering matches Qt; only the values needed by the core range are listed.
-    ///       @c User onwards is the user-registrable range.
+    ///       @c USER .. @c MAX_USER is the user-registrable range (1000 .. 65535).
     enum struct event_type_enum : std::uint16_t {
         /// @brief Invalid event.
         NONE = 0,
@@ -210,12 +210,17 @@ namespace hwshqtb::metaobject {
         META_CALL = 43,
         /// @brief Deferred delete (QDeferredDeleteEvent).
         DEFERRED_DELETE = 52,
-        /// @brief A child object was added.
-        CHILD_ADDED = 68,
-        /// @brief A child object was polished.
-        CHILD_POLISHED = 69,
-        /// @brief A child object was removed.
-        CHILD_REMOVED = 71,
+        /// @brief A child object was added, polished or removed (QEvent::ChildAdded / ChildPolished /
+        ///        ChildRemoved share this one type).
+        /// @note The state of the change is part of the event (child_event_t::child_state_enum), NOT a
+        ///       second type code: one event class carries exactly one code.
+        CHILD_EVENT = 68,
+        /// @brief A frame request is due (QEvent::UpdateRequest).
+        /// @note The frame request of the paint machinery: "a frame is due", never the paint payload
+        ///       itself (that one is PAINT with a paint_event_t). ONE type for both deliveries of a
+        ///       frame request: posting it queues the coalescing update path; sending it dispatches the
+        ///       same request synchronously, which is the immediate repaint path.
+        UPDATE_REQUEST = 76,
         /// @brief Touch began.
         TOUCH_BEGIN = 194,
         /// @brief Touch updated.
@@ -227,41 +232,42 @@ namespace hwshqtb::metaobject {
         /// @brief Touch cancelled.
         TOUCH_CANCEL = 209,
         /// @brief ui layer: an item's hover state changed.
-        /// @note 100-110 are the ui layer's own event ids. They are NOT Qt numbers: the Qt range is
+        /// @note 100-116 are the ui layer's reserved event ids. They are NOT Qt numbers: the Qt range is
         ///       only mirrored up to 209, and these ids are never posted (a ui event is constructed on
         ///       the stack and dispatched synchronously), so no Qt number and no user registrable id
-        ///       (1000 and above) is taken.
+        ///       (1000 and above) is taken. An id that is not defined here stays unused rather than
+        ///       renumbering the surviving ones.
         /// @note There is deliberately NO UI_PAINT: a paint pass is `event_type_enum::PAINT` with a
         ///       paint_event_t payload for both layers — the window pass carries the window's painter,
         ///       the item pass the same painter translated into the item. One code, one event class.
-        UI_HOVER = 101,
-        /// @brief ui layer: a mouse button edge was recorded on an item.
-        UI_PRESS = 102,
+        UI_HOVERED = 101,
         /// @brief ui layer: an item rectangle changed (carries the old and the new rectangle).
-        UI_GEOMETRY_CHANGE = 103,
+        UI_GEOMETRY = 103,
         /// @brief ui layer: an item gained or lost the keyboard focus.
-        UI_FOCUS_CHANGE = 104,
-        /// @brief ui layer: an item's minimum/maximum size constraint changed.
-        UI_SIZE_CONSTRAINT_CHANGE = 105,
-        /// @brief ui layer: an item view's content extent or decoration changed.
-        UI_CONTENT_CHANGE = 106,
+        UI_FOCUSED = 104,
         /// @brief ui layer: an item's visibility flag changed.
-        UI_VISIBLE_CHANGE = 107,
+        UI_VISIBLE = 107,
         /// @brief ui layer: an item's enabled flag changed.
-        UI_ENABLED_CHANGE = 108,
+        UI_ENABLED = 108,
         /// @brief ui layer: rows of a row view changed their content (carries the row range).
-        UI_DATA_CHANGE = 109,
+        UI_DATA = 109,
         /// @brief ui layer: the visible row list of a row view was restructured.
-        UI_ROWS_CHANGE = 110,
+        UI_ROWS = 110,
         /// @brief ui layer: a container asks the host to move already-painted pixels (scroll payload).
         UI_SCROLL = 111,
-        /// @brief ui layer: a widget asks the host for an IMMEDIATE frame (QWidget::repaint()).
-        /// @note The async request reuses PAINT; this one is separate because the host answers it with
-        ///       window_t::repaint() instead of window_t::update().
-        UI_REPAINT = 112,
-        /// @brief First user event id.
+        /// @brief ui layer: one plane-less input step is being delivered to an item (the payload of
+        ///        gui::input_event_t): keys, committed text, wheel and modifiers.
+        /// @note A dedicated id, not the generic USER value: an item's event() dispatches by type code,
+        ///       so the input step needs its own. Like every ui event it is synchronous only.
+        UI_INPUT = 114,
+        /// @brief ui layer: one device-plane pointer step is being delivered to an item (the payload of
+        ///        gui::device_event_t): position, held buttons, the button edges and the modifiers.
+        /// @note The device-plane half of the same split as UI_INPUT: one input step is delivered as
+        ///       exactly one of the two events.
+        UI_DEVICE = 115,
+        /// @brief First user event id (QEvent::User).
         USER = 1000,
-        /// @brief Last user event id.
+        /// @brief Last user event id (QEvent::MaxUser).
         MAX_USER = 65535,
     };
 

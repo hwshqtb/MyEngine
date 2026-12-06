@@ -16,7 +16,7 @@
 
 #include "hwshqtb/gui/gui_application_t.h"
 #include "hwshqtb/gui/window_t.h"
-#include "hwshqtb/metaobject/event_dispatcher.h"
+#include "hwshqtb/metaobject/event_dispatcher_t.h"
 #include "detail/bmp.h"
 
 namespace hwshqtb::gui::detail {
@@ -131,28 +131,28 @@ namespace hwshqtb::gui::detail {
         }
         const std::string title_copy{ title };
         // Hidden by default (a widget appears on show()) and resizable, like a normal top-level window.
-        window = SDL_CreateWindow(title_copy.c_str(), size.width(), size.height(),
+        _window = SDL_CreateWindow(title_copy.c_str(), size.width(), size.height(),
                                   SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE);
-        if (window == nullptr) {
+        if (_window == nullptr) {
             throw std::runtime_error(std::string("window_t: SDL_CreateWindow failed: ") + SDL_GetError());
         }
-        window_id = SDL_GetWindowID(window);
+        _window_id = SDL_GetWindowID(_window);
         // The device's backend: the same SDL paint engine image_t uses, over this window's renderer.
-        renderer = SDL_CreateRenderer(window, nullptr);
-        if (renderer == nullptr) {
+        _renderer = SDL_CreateRenderer(_window, nullptr);
+        if (_renderer == nullptr) {
             // The destructor does not run for an object whose constructor threw: the native window has to
             // be released here, or it would outlive every handle to it.
             const std::string error = SDL_GetError();
-            SDL_DestroyWindow(window);
-            window = nullptr;
+            SDL_DestroyWindow(_window);
+            _window = nullptr;
             throw std::runtime_error(std::string("window_t: SDL_CreateRenderer failed: ") + error);
         }
         // Created once the render target exists, so paint_engine() is a pure query from now on.
-        engine = std::make_unique<detail::sdl_paint_engine_t>(renderer);
+        _engine = std::make_unique<detail::sdl_paint_engine_t>(_renderer);
         // The persistent surface is created here (no pixels yet: the first resize() allocates them) so
         // backing_store() is a pure query too. It wraps the renderer, and the member order makes it die
         // before the renderer does.
-        backing = std::make_unique<backing_store_t>(renderer);
+        _backing = std::make_unique<backing_store_t>(_renderer);
     }
 
     sdl_platform_window_t::~sdl_platform_window_t() {
@@ -160,66 +160,66 @@ namespace hwshqtb::gui::detail {
         // Stop the modal repair timer and stop dispatching to this implementation BEFORE the window
         // starts dying: the hook registry holds a raw pointer.
         leave_size_move();
-        sdl_platform_window_t::unregister_windows_hook(hwnd);
-        hwnd = nullptr;
+        sdl_platform_window_t::unregister_windows_hook(_hwnd);
+        _hwnd = nullptr;
 #endif
         // Stop listening before anything starts dying: the dispatcher holds a raw pointer.
-        if (filter_installed) {
-            ::hwshqtb::metaobject::event_dispatcher::instance().remove_native_event_filter_t(this);
-            filter_installed = false;
+        if (_filter_installed) {
+            ::hwshqtb::metaobject::event_dispatcher_t::instance().remove_native_event_filter_t(this);
+            _filter_installed = false;
         }
-        owner = nullptr;
+        _owner = nullptr;
         // The engine wraps the renderer, and the backing store was created FROM the renderer: both must
         // go before SDL_DestroyRenderer, then the window itself.
-        backing.reset();
-        engine.reset();
-        if (renderer != nullptr) {
-            SDL_DestroyRenderer(renderer);
-            renderer = nullptr;
+        _backing.reset();
+        _engine.reset();
+        if (_renderer != nullptr) {
+            SDL_DestroyRenderer(_renderer);
+            _renderer = nullptr;
         }
-        if (window != nullptr) {
+        if (_window != nullptr) {
             // Do not leave a platform input method or screen keyboard attached to a window that is about
             // to disappear.
             stop_text_input();
-            (void)SDL_HideWindow(window);
-            SDL_DestroyWindow(window);
-            window = nullptr;
+            (void)SDL_HideWindow(_window);
+            SDL_DestroyWindow(_window);
+            _window = nullptr;
         }
     }
 
     void sdl_platform_window_t::attach(::hwshqtb::gui::window_t& window_owner) {
-        owner = &window_owner;
+        _owner = &window_owner;
 #if defined(_WIN32)
         // One process-wide SDL message hook dispatches by HWND; this window only registers itself.
         // The hook drives the Win32 size-move modal loop (the pump is blocked there).
-        hwnd = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+        _hwnd = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(_window),
             SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
-        sdl_platform_window_t::register_windows_hook(hwnd, this);
+        sdl_platform_window_t::register_windows_hook(_hwnd, this);
 #endif
         // A platform may hand a created window the keyboard focus immediately (a hidden window normally
         // does not): follow whatever the real focus is instead of assuming it arrives as an event later.
         sync_text_input_with_focus();
-        ::hwshqtb::metaobject::event_dispatcher::instance().install_native_event_filter_t(this);
-        filter_installed = true;
+        ::hwshqtb::metaobject::event_dispatcher_t::instance().install_native_event_filter_t(this);
+        _filter_installed = true;
     }
 
     bool sdl_platform_window_t::native_event_filter_t_proc(void* message, long* result) {
         if (result != nullptr) {
             *result = 0;
         }
-        if (owner == nullptr || message == nullptr) {
+        if (_owner == nullptr || message == nullptr) {
             return false;
         }
         return handle_native_event(*static_cast<SDL_Event*>(message));
     }
 
     void sdl_platform_window_t::remember_pointer(point_t position, mouse_button_t buttons) noexcept {
-        last_pointer = position;
-        last_buttons = buttons;
+        _last_pointer = position;
+        _last_buttons = buttons;
     }
 
     bool sdl_platform_window_t::handle_native_event(const SDL_Event& event) {
-        if (owner == nullptr) {
+        if (_owner == nullptr) {
             return false;
         }
         // Only events stamped with this window's id are acted on: SDL correlates mouse and key focus
@@ -228,29 +228,29 @@ namespace hwshqtb::gui::detail {
         // lifecycle report) and the window owns the state the step changes.
         switch (event.type) {
         case SDL_EVENT_WINDOW_EXPOSED:
-            if (event.window.windowID == window_id) {
-                owner->handle_expose();
+            if (event.window.windowID == _window_id) {
+                _owner->handle_expose();
             }
             break;
         case SDL_EVENT_WINDOW_RESIZED:
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-            if (event.window.windowID == window_id) {
-                owner->handle_resize();
+            if (event.window.windowID == _window_id) {
+                _owner->handle_resize();
             }
             break;
         case SDL_EVENT_WINDOW_MOVED:
-            if (event.window.windowID == window_id) {
-                owner->handle_move(static_cast<int>(event.window.data1),
+            if (event.window.windowID == _window_id) {
+                _owner->handle_move(static_cast<int>(event.window.data1),
                     static_cast<int>(event.window.data2));
             }
             break;
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-            if (event.window.windowID == window_id) {
-                owner->handle_close();
+            if (event.window.windowID == _window_id) {
+                _owner->handle_close();
             }
             break;
         case SDL_EVENT_MOUSE_MOTION:
-            if (event.motion.windowID == window_id) {
+            if (event.motion.windowID == _window_id) {
                 const point_t position = window_point_of(event.motion.x, event.motion.y);
                 const mouse_button_t buttons = mouse_button_t_of(event.motion.state);
                 remember_pointer(position, buttons);
@@ -258,18 +258,18 @@ namespace hwshqtb::gui::detail {
                 step.mouse = position;
                 step.buttons = buttons;
                 step.modifiers = modifier_bits(modifiers_of(SDL_GetModState()));
-                owner->handle_input(step);
+                _owner->handle_input(step);
             }
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
-            if (event.button.windowID == window_id) {
+            if (event.button.windowID == _window_id) {
                 const point_t position = window_point_of(event.button.x, event.button.y);
                 const mouse_button_flag flag = mouse_button_flag_of(event.button.button);
                 // The step carries the new LEVEL: the button report is the authority for the button it
                 // names, so the cached level is updated here and every later position-less step reports
                 // it back.
-                mouse_button_t buttons = last_buttons;
+                mouse_button_t buttons = _last_buttons;
                 if (flag != mouse_button_flag::NONE) {
                     if (event.button.down) {
                         buttons |= flag;
@@ -283,72 +283,71 @@ namespace hwshqtb::gui::detail {
                 step.mouse = position;
                 step.buttons = buttons;
                 step.button = mouse_button_enum_of(event.button.button);
-                step.mouse_down = event.button.down;
                 step.mouse_pressed = event.button.down;
                 step.mouse_released = !event.button.down;
                 step.modifiers = modifier_bits(modifiers_of(SDL_GetModState()));
-                owner->handle_input(step);
+                _owner->handle_input(step);
             }
             break;
         case SDL_EVENT_MOUSE_WHEEL:
-            if (event.wheel.windowID == window_id) {
+            if (event.wheel.windowID == _window_id) {
                 // A wheel event has no position of its own: the step reports the pointer the window
                 // already has, so the level never jumps to the origin.
                 interaction_t step;
-                step.mouse = last_pointer;
-                step.buttons = last_buttons;
+                step.mouse = _last_pointer;
+                step.buttons = _last_buttons;
                 step.wheel = point_t{ event.wheel.integer_x, event.wheel.integer_y };
                 step.modifiers = modifier_bits(modifiers_of(SDL_GetModState()));
-                owner->handle_input(step);
+                _owner->handle_input(step);
             }
             break;
         case SDL_EVENT_TEXT_INPUT:
-            if (event.text.windowID == window_id && event.text.text != nullptr) {
+            if (event.text.windowID == _window_id && event.text.text != nullptr) {
                 interaction_t step;
-                step.mouse = last_pointer;
-                step.buttons = last_buttons;
+                step.mouse = _last_pointer;
+                step.buttons = _last_buttons;
                 step.text_input = event.text.text;
                 step.modifiers = modifier_bits(modifiers_of(SDL_GetModState()));
-                owner->handle_input(step);
+                _owner->handle_input(step);
             }
             break;
         case SDL_EVENT_KEY_DOWN:
-            if (event.key.windowID == window_id) {
+            if (event.key.windowID == _window_id) {
                 interaction_t step;
-                step.mouse = last_pointer;
-                step.buttons = last_buttons;
+                step.mouse = _last_pointer;
+                step.buttons = _last_buttons;
                 step.key = static_cast<int>(event.key.key);
                 step.key_pressed = true;
                 step.modifiers = modifier_bits(modifiers_of(SDL_GetModState()));
-                owner->handle_input(step);
+                _owner->handle_input(step);
             }
             break;
         case SDL_EVENT_KEY_UP:
-            if (event.key.windowID == window_id) {
+            if (event.key.windowID == _window_id) {
                 interaction_t step;
-                step.mouse = last_pointer;
-                step.buttons = last_buttons;
+                step.mouse = _last_pointer;
+                step.buttons = _last_buttons;
                 step.key = static_cast<int>(event.key.key);
                 step.key_released = true;
                 step.modifiers = modifier_bits(modifiers_of(SDL_GetModState()));
-                owner->handle_input(step);
+                _owner->handle_input(step);
             }
             break;
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
-            if (event.window.windowID == window_id) {
-                owner->handle_focus(true);
+            if (event.window.windowID == _window_id) {
+                _owner->handle_focus(true);
             }
             break;
         case SDL_EVENT_WINDOW_FOCUS_LOST:
-            if (event.window.windowID == window_id) {
-                owner->handle_focus(false);
+            if (event.window.windowID == _window_id) {
+                _owner->handle_focus(false);
             }
             break;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
-            if (event.window.windowID == window_id) {
+            if (event.window.windowID == _window_id) {
                 // The pointer session of this window has ended (the mouse left the client area): the
                 // host owns that state and drops it on this report.
-                owner->handle_pointer_leave();
+                _owner->handle_pointer_leave();
             }
             break;
         default:
@@ -358,17 +357,17 @@ namespace hwshqtb::gui::detail {
     }
 
     void sdl_platform_window_t::show() {
-        if (!SDL_ShowWindow(window)) {
+        if (!SDL_ShowWindow(_window)) {
             throw std::runtime_error(std::string("window_t::show: SDL_ShowWindow failed: ") + SDL_GetError());
         }
-        (void)SDL_RaiseWindow(window);
+        (void)SDL_RaiseWindow(_window);
         // Shown and possibly focused already: SDL sets SDL_WINDOW_INPUT_FOCUS when it grants the keyboard
         // focus, so text input can start now instead of waiting for the queued focus report.
         sync_text_input_with_focus();
     }
 
     void sdl_platform_window_t::hide() {
-        if (!SDL_HideWindow(window)) {
+        if (!SDL_HideWindow(_window)) {
             throw std::runtime_error(std::string("window_t::hide: SDL_HideWindow failed: ") + SDL_GetError());
         }
         // A hidden window cannot own the keyboard, so it must not keep text input (an input method or a
@@ -378,38 +377,38 @@ namespace hwshqtb::gui::detail {
     }
 
     bool sdl_platform_window_t::is_visible() const noexcept {
-        return (SDL_GetWindowFlags(window) & SDL_WINDOW_HIDDEN) == 0;
+        return (SDL_GetWindowFlags(_window) & SDL_WINDOW_HIDDEN) == 0;
     }
 
     void sdl_platform_window_t::set_title(std::string_view title) {
         const std::string title_copy{ title };
-        if (!SDL_SetWindowTitle(window, title_copy.c_str())) {
+        if (!SDL_SetWindowTitle(_window, title_copy.c_str())) {
             throw std::runtime_error(std::string("window_t::set_title: SDL_SetWindowTitle failed: ")
                                      + SDL_GetError());
         }
     }
 
     void sdl_platform_window_t::set_minimum_size(::hwshqtb::gui::extent_t size) noexcept {
-        if (window == nullptr) {
+        if (_window == nullptr) {
             return;
         }
         // The window system enforces this, which is what stops the user dragging a tree below the size its
         // own minimum hints compute. A refused hint is not an error: the window simply keeps no floor.
-        (void)SDL_SetWindowMinimumSize(window, size.width() > 0 ? size.width() : 0,
+        (void)SDL_SetWindowMinimumSize(_window, size.width() > 0 ? size.width() : 0,
                                        size.height() > 0 ? size.height() : 0);
     }
     std::uint32_t sdl_platform_window_t::native_id() const noexcept {
-        return static_cast<std::uint32_t>(window_id);
+        return static_cast<std::uint32_t>(_window_id);
     }
 
     extent_t sdl_platform_window_t::render_size() const noexcept {
         int width = 0;
         int height = 0;
-        if (renderer != nullptr && SDL_GetRenderOutputSize(renderer, &width, &height)) {
+        if (_renderer != nullptr && SDL_GetRenderOutputSize(_renderer, &width, &height)) {
             return extent_t{ width, height };
         }
-        if (window != nullptr) {
-            (void)SDL_GetWindowSize(window, &width, &height);
+        if (_window != nullptr) {
+            (void)SDL_GetWindowSize(_window, &width, &height);
         }
         return extent_t{ width, height };
     }
@@ -421,7 +420,7 @@ namespace hwshqtb::gui::detail {
     extent_t sdl_platform_window_t::pixel_size() const noexcept {
         int width = 0;
         int height = 0;
-        if (window != nullptr && SDL_GetWindowSizeInPixels(window, &width, &height)) {
+        if (_window != nullptr && SDL_GetWindowSizeInPixels(_window, &width, &height)) {
             return extent_t{ width, height };
         }
         return render_size();
@@ -432,62 +431,54 @@ namespace hwshqtb::gui::detail {
         int y = 0;
         int width = 0;
         int height = 0;
-        if (window != nullptr) {
-            (void)SDL_GetWindowPosition(window, &x, &y);
-            (void)SDL_GetWindowSize(window, &width, &height);
+        if (_window != nullptr) {
+            (void)SDL_GetWindowPosition(_window, &x, &y);
+            (void)SDL_GetWindowSize(_window, &width, &height);
         }
         return rect_t{ point_t{ x, y }, extent_t{ width, height } };
     }
 
     paint_engine_t* sdl_platform_window_t::paint_engine() noexcept {
-        return engine.get();
+        return _engine.get();
     }
 
     backing_store_t* sdl_platform_window_t::backing_store() noexcept {
-        return backing.get();
+        return _backing.get();
     }
 
     void sdl_platform_window_t::present() {
         // A minimized or hidden window may refuse to present; the next frame tries again.
-        (void)SDL_RenderPresent(renderer);
+        (void)SDL_RenderPresent(_renderer);
     }
 
     void sdl_platform_window_t::write_frame(std::string_view path) {
         // The caller owns the target: window_t reads the painted frame while the store is the render
         // target, and reads the window target before presenting a direct-to-window frame.
-        SDL_Surface* const raw = SDL_RenderReadPixels(renderer, nullptr);
-        if (raw == nullptr) {
-            throw std::runtime_error(std::string("window_t: SDL_RenderReadPixels failed: ")
-                                     + SDL_GetError());
-        }
-        // Normalise to 24-bit BGR so the file is byte-identical whichever renderer produced the frame: a
-        // window back buffer reads back as 32-bit ARGB, the dummy/offscreen drivers as 24-bit RGB, and
-        // SDL_SaveBMP writes the surface's own format.
-        write_bmp(raw, path, "window_t");
+        detail::write_frame(_renderer, path);
     }
 
     bool sdl_platform_window_t::has_keyboard_focus() const noexcept {
-        return (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+        return (SDL_GetWindowFlags(_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
     }
 
     void sdl_platform_window_t::start_text_input() {
         // Idempotent: SDL_StartTextInput does nothing while the input is already active. The return value
         // is ignored on purpose — a rejected start leaves the window without text input, which the next
         // focus change retries.
-        if (window != nullptr) {
-            (void)SDL_StartTextInput(window);
+        if (_window != nullptr) {
+            (void)SDL_StartTextInput(_window);
         }
     }
 
     void sdl_platform_window_t::stop_text_input() noexcept {
         // Idempotent: SDL_StopTextInput does nothing while the input is already inactive.
-        if (window != nullptr) {
-            (void)SDL_StopTextInput(window);
+        if (_window != nullptr) {
+            (void)SDL_StopTextInput(_window);
         }
     }
 
     void sdl_platform_window_t::sync_text_input_with_focus() {
-        if (window == nullptr) {
+        if (_window == nullptr) {
             return;
         }
         if (has_keyboard_focus()) {
@@ -509,10 +500,10 @@ namespace hwshqtb::gui::detail {
 
     bool sdl_platform_window_t::defer_repaint() noexcept {
 #if defined(_WIN32)
-        if (in_size_move) {
-            // The Win32 modal loop does not run our pump: a posted PAINT would wait until the drag ends.
+        if (_in_size_move) {
+            // The Win32 modal loop does not run our pump: a posted frame request would wait until the drag ends.
             // Mark the frame dirty; modal_frame() paints it from the 16 ms timer.
-            modal_dirty = true;
+            _modal_dirty = true;
             return true;
         }
 #endif
@@ -600,35 +591,35 @@ namespace hwshqtb::gui::detail {
     }
 
     void sdl_platform_window_t::enter_size_move() {
-        if (in_size_move) {
+        if (_in_size_move) {
             return;
         }
-        in_size_move = true;
-        modal_dirty = true;
+        _in_size_move = true;
+        _modal_dirty = true;
         // The client area is moving: the repair frames are full frames, so the surface is never left
         // showing a stale band while Windows drags the window. handle_expose() IS that request: it
         // damages the whole client area, asks for the frame and queues the expose hook — the frame it
         // schedules is this loop's repair frame, because update() goes through defer_repaint() here.
-        if (owner != nullptr) {
-            owner->handle_expose();
+        if (_owner != nullptr) {
+            _owner->handle_expose();
         }
-        if (hwnd != nullptr) {
-            size_move_timer_active = SetTimer(hwnd,
+        if (_hwnd != nullptr) {
+            _size_move_timer_active = SetTimer(_hwnd,
                 static_cast<UINT_PTR>(::hwshqtb::gui::window_t::size_move_timer_id), 16, nullptr) != 0;
         }
     }
 
     void sdl_platform_window_t::leave_size_move() {
-        if (hwnd != nullptr && size_move_timer_active) {
-            (void)KillTimer(hwnd, static_cast<UINT_PTR>(::hwshqtb::gui::window_t::size_move_timer_id));
+        if (_hwnd != nullptr && _size_move_timer_active) {
+            (void)KillTimer(_hwnd, static_cast<UINT_PTR>(::hwshqtb::gui::window_t::size_move_timer_id));
         }
-        size_move_timer_active = false;
-        in_size_move = false;
-        modal_dirty = false;
+        _size_move_timer_active = false;
+        _in_size_move = false;
+        _modal_dirty = false;
     }
 
     void sdl_platform_window_t::modal_frame() {
-        if (!in_size_move || owner == nullptr) {
+        if (!_in_size_move || _owner == nullptr) {
             return;
         }
         // (1) Sync the device size: handle_resize(true) compares it with the window's bookkeeping, calls
@@ -636,14 +627,14 @@ namespace hwshqtb::gui::detail {
         //     for a repaint — which, with this loop marked as the frame owner, lands back in
         //     defer_repaint() and sets modal_dirty. A backend whose output lags the real pixel size is
         //     therefore re-synced and re-painted on the next tick.
-        owner->handle_resize(true);
-        if (!modal_dirty) {
+        _owner->handle_resize(true);
+        if (!_modal_dirty) {
             return;
         }
-        modal_dirty = false;
+        _modal_dirty = false;
         // (2) Repair frame. repair_frame() must NOT clear the input edges: the SDL input events are still
         //     queued and have not been dispatched, so clearing them here would drop clicks.
-        owner->repair_frame();
+        _owner->repair_frame();
     }
 #endif
 }

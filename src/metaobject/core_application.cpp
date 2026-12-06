@@ -1,7 +1,7 @@
 #include <hwshqtb/metaobject/core_application.h>
 
 #include <hwshqtb/metaobject/event_t.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/event_loop_t.h>
 #include <hwshqtb/metaobject/thread_data_t.h>
 #include <hwshqtb/metaobject/type_interface_t.h>
@@ -14,6 +14,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+
+#include "detail/event_round.h"
 
 namespace hwshqtb::metaobject {
     std::string core_application::_application_name{};
@@ -63,13 +65,13 @@ namespace hwshqtb::metaobject {
             std::memory_order_acq_rel, std::memory_order_acquire);
         // Start the platform side of whatever dispatcher is installed (the built-in software one
         // does nothing).
-        event_dispatcher::instance().start_platform();
+        event_dispatcher_t::instance().start_platform();
     }
 
     core_application::~core_application() {
         // Tear down in reverse order: the dispatcher first, then unregister the global instance.
         // Every exec() runs its own loop on the stack.
-        event_dispatcher::instance().stop_platform();
+        event_dispatcher_t::instance().stop_platform();
         core_application* expected = this;
         g_instance.compare_exchange_strong(expected, nullptr,
             std::memory_order_acq_rel, std::memory_order_acquire);
@@ -107,12 +109,12 @@ namespace hwshqtb::metaobject {
         return exe.parent_path().string();
     }
 
-    void core_application::set_event_dispatcher(event_dispatcher* dispatcher) noexcept {
-        event_dispatcher::set_instance(dispatcher);
+    void core_application::set_event_dispatcher(event_dispatcher_t* dispatcher) noexcept {
+        event_dispatcher_t::set_instance(dispatcher);
     }
 
-    event_dispatcher* core_application::event_dispatcher_instance() noexcept {
-        return event_dispatcher::replacement();
+    event_dispatcher_t* core_application::event_dispatcher_instance() noexcept {
+        return event_dispatcher_t::replacement();
     }
 
     int core_application::exec() {
@@ -126,11 +128,11 @@ namespace hwshqtb::metaobject {
         // started from a slot is a nested loop and must not emit it again. loop_level() is 0 only
         // when this thread is not already inside any loop, and the flag is captured before this
         // call's loop registers itself. The guard emits on every exit path, including exceptions.
-        struct about_to_quit_guard {
+        struct about_to_quit_guard_t {
             core_application* app = nullptr;
             bool outermost = false;
 
-            ~about_to_quit_guard() {
+            ~about_to_quit_guard_t() {
                 if (outermost && app != nullptr) {
                     app->about_to_quit();
                 }
@@ -198,19 +200,19 @@ namespace hwshqtb::metaobject {
     }
 
     void core_application::post_event(object_t* receiver, event_t* event, event_priority_enum priority) {
-        event_dispatcher::instance().post_event(receiver, event, priority);
+        event_dispatcher_t::instance().post_event(receiver, event, priority);
     }
 
     void core_application::send_posted_events(object_t* receiver, event_type_enum type) {
-        event_dispatcher::instance().send_posted_events(receiver, type);
+        event_dispatcher_t::instance().send_posted_events(receiver, type);
     }
 
     void core_application::remove_posted_events(object_t* receiver, event_type_enum type) {
-        event_dispatcher::instance().remove_posted_events(receiver, type);
+        event_dispatcher_t::instance().remove_posted_events(receiver, type);
     }
 
     void core_application::process_events(process_events_type_t flags) {
-        event_dispatcher::instance().process_events(flags);
+        event_dispatcher_t::instance().process_events(flags);
     }
 
     void core_application::process_events(process_events_type_t flags, int maximum_time) {
@@ -229,14 +231,9 @@ namespace hwshqtb::metaobject {
             active_loop->process_events(flags, maximum_time);
             return;
         }
-        // Runs dispatcher rounds until the deadline, with or without a running loop.
-        auto& dispatcher = event_dispatcher::instance();
-        const auto span = std::chrono::milliseconds(maximum_time > 0 ? maximum_time : 0);
-        const auto deadline = std::chrono::steady_clock::now() + span;
-        do {
-            dispatcher.process_events(flags);
-        }
-        while (std::chrono::steady_clock::now() < deadline);
+        // Runs dispatcher rounds until the deadline; there is no loop object here, so no phase
+        // policy applies.
+        detail::run_rounds_until(detail::deadline_after(maximum_time), flags, std::nullopt);
     }
 
     bool core_application::notify(object_t* receiver, event_t* event) {

@@ -69,7 +69,7 @@ namespace hwshqtb::metaobject::detail {
         ///       built meta-objects (a class's compile-time table lives in its own static_meta_object
         ///       and is not arena storage), so there is no compile-time/run-time arena pair to
         ///       distinguish. This also matches the other process-wide singletons
-        ///       (event_dispatcher::instance(), core_application::instance()).
+        ///       (event_dispatcher_t::instance(), core_application::instance()).
         /// @note meta_arena is not class-exported (it is an implementation detail), so the accessor
         ///       carries HWSHQTB_EXPORT itself.
         static HWSHQTB_EXPORT meta_arena& instance() noexcept;

@@ -6,7 +6,7 @@
 #include <thread>
 
 #include <hwshqtb/metaobject/core_application.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/event_t.h>
 #include <hwshqtb/metaobject/macros.h>
 #include <hwshqtb/metaobject/object_t.h>
@@ -42,19 +42,19 @@ public:
 META_OBJECT(ticker_t);
 
 /// Counts timeout() emissions.
-struct timeout_listener : object_t {
+struct timeout_listener_t : object_t {
     OBJECT
 public:
     int hits = 0;
     void on_timeout() { ++hits; }
 };
-META_OBJECT(timeout_listener);
+META_OBJECT(timeout_listener_t);
 
 /// Pump the dispatcher for roughly @p ms milliseconds (timers fire inside process_events).
 void pump_for(int ms) {
     const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     while (std::chrono::steady_clock::now() < end) {
-        event_dispatcher::instance().process_events();
+        event_dispatcher_t::instance().process_events();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 }
@@ -114,7 +114,7 @@ int main(int argc, char** argv) {
     CHECK(clamped->ticks == 1);
 
     // (6) timer_t wraps the raw timer and re-emits timeout().
-    auto* listener = new timeout_listener;
+    auto* listener = new timeout_listener_t;
     listener->set_parent(root);
     auto* t = new timer_t;
     t->set_parent(root);

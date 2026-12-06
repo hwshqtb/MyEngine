@@ -27,7 +27,7 @@
 #include <hwshqtb/metaobject/any_t.h>
 #include <hwshqtb/metaobject/basic_def.h>
 #include <hwshqtb/metaobject/core_application.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/macros.h>
 #include <hwshqtb/metaobject/meta_class_info_t.h>
 #include <hwshqtb/metaobject/meta_constructor_t.h>
@@ -70,7 +70,7 @@ public:
 
     SIGNAL(void pinged(int) const)
 
-    enum Mode { base_a, base_b };
+    enum mode_enum { base_a, base_b };
 };
 META_OBJECT(shadow_base_t);
 
@@ -90,7 +90,7 @@ public:
 
     SIGNAL(void pinged(int) const)
 
-    enum Mode { derived_a, derived_b };
+    enum mode_enum { derived_a, derived_b };
 };
 META_OBJECT(shadow_derived_t);
 
@@ -203,7 +203,7 @@ public:
 };
 META_OBJECT(ctor_derived_t);
 
-/// A derived interface type: a class implementing IFoo2 also implements IFoo, so both must be
+/// A derived interface type: a class implementing ifoo2_t also implements ifoo_t, so both must be
 /// recorded (and both must be castable), not just the direct base.
 struct [[= make_interface("m22.IFoo/1.0")]] ifoo_t {
     virtual ~ifoo_t() = default;
@@ -386,7 +386,7 @@ int main(int argc, char** argv) {
         CHECK(!queued_f.is_initialized());          // posted, not run: value not here yet
         CHECK(derived.derived_calls == 1);
         CHECK(derived.base_calls == 0);
-        event_dispatcher::instance().send_posted_events();
+        event_dispatcher_t::instance().send_posted_events();
         CHECK(derived.derived_calls == 2);
         CHECK(derived.base_calls == 0);
         CHECK(queued_f.get<int>() == 2);            // the derived body's answer, filled by the event
@@ -431,26 +431,26 @@ int main(int argc, char** argv) {
         CHECK(receiver.last == 42);
     }
 
-    // (6) enumeration("Mode") reports the derived enum; from_type agrees with the by-name query.
+    // (6) enumeration("mode_enum") reports the derived enum; from_type agrees with the by-name query.
     {
-        std::printf("-- (6) enumeration(\"Mode\") --\n");
-        const meta_enum_t mode = meta->enumeration("Mode");
+        std::printf("-- (6) enumeration(\"mode_enum\") --\n");
+        const meta_enum_t mode = meta->enumeration("mode_enum");
         CHECK(mode.is_valid());
-        CHECK(mode.name() == "Mode");
+        CHECK(mode.name() == "mode_enum");
         CHECK(mode.scope() == "shadow_derived_t");
         CHECK(mode.key_count() == 2);
         CHECK(mode.key(0) == "derived_a");
         CHECK(mode.key(1) == "derived_b");
 
-        const meta_enum_t from_type = meta_enum_t::from_type<shadow_derived_t>("Mode");
+        const meta_enum_t from_type = meta_enum_t::from_type<shadow_derived_t>("mode_enum");
         CHECK(from_type.is_valid());
         CHECK(from_type.scope() == mode.scope());
         CHECK(from_type.name() == mode.name());
         CHECK(from_type.key(0) == mode.key(0));
         CHECK(from_type.key(1) == mode.key(1));
 
-        // The base's own Mode still reports itself, so the two rows are genuinely different.
-        const meta_enum_t base_mode = shadow_base_t::static_meta_object.enumeration("Mode");
+        // The base's own mode_enum still reports itself, so the two rows are genuinely different.
+        const meta_enum_t base_mode = shadow_base_t::static_meta_object.enumeration("mode_enum");
         CHECK(base_mode.is_valid());
         CHECK(base_mode.scope() == "shadow_base_t");
         CHECK(base_mode.key(0) == "base_a");
@@ -595,7 +595,7 @@ int main(int argc, char** argv) {
         CHECK(cast<object_over_gadget_t>(static_cast<gadget_base_t*>(&value)) == nullptr);  // no down-cast
     }
 
-    // (13) Interfaces are transitive: implementing IFoo2 (which derives from IFoo) implements IFoo,
+    // (13) Interfaces are transitive: implementing ifoo2_t (which derives from ifoo_t) implements ifoo_t,
     //      so both rows exist and both casts succeed.
     {
         std::printf("-- (13) transitive interfaces --\n");
@@ -678,8 +678,8 @@ int main(int argc, char** argv) {
 
     // (16) The typed invoke() VALIDATES its arguments before dispatching. The thunk reinterprets
     //      each argument address as the DECLARED parameter type, so a mismatched argument is not a
-    //      conversion but a wrong-type read — it used to run and report success. It must now be
-    //      refused (false, one Warning), and the target must not run at all.
+    //      conversion but a wrong-type read: it must be refused (false, one Warning), and the target
+    //      must not run at all.
     {
         std::printf("-- (16) invoke argument validation --\n");
         arg_check_t target;

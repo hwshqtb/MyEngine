@@ -129,35 +129,35 @@ namespace hwshqtb::gui::detail {
         void sync_text_input_with_focus();
 
         /// @brief The window object every platform report goes to; nullptr until attach().
-        ::hwshqtb::gui::window_t* owner = nullptr;
+        ::hwshqtb::gui::window_t* _owner = nullptr;
         /// @brief The owned SDL window.
-        SDL_Window* window = nullptr;
+        SDL_Window* _window = nullptr;
         /// @brief The owned SDL renderer over that window.
-        SDL_Renderer* renderer = nullptr;
+        SDL_Renderer* _renderer = nullptr;
         /// @brief The SDL window id, used to correlate incoming native events with this window.
-        SDL_WindowID window_id = 0;
+        SDL_WindowID _window_id = 0;
         /// @brief The device's engine over @c renderer; created with the render target.
-        std::unique_ptr<detail::sdl_paint_engine_t> engine;
+        std::unique_ptr<detail::sdl_paint_engine_t> _engine;
         /// @brief The persistent surface painted between presents; created with the renderer.
         /// @note Handed out through backing_store(); window_t owns the decision to use it and the
         ///       store itself dies before the renderer it was created from (see the destructor).
-        std::unique_ptr<backing_store_t> backing;
+        std::unique_ptr<backing_store_t> _backing;
         /// @brief Whether this object is currently installed on the dispatcher as an event filter.
-        bool filter_installed = false;
+        bool _filter_installed = false;
         /// @brief The pointer of the last pointer report, in WINDOW coordinates.
-        point_t last_pointer{};
+        point_t _last_pointer{};
         /// @brief The held-button level of the last pointer report.
-        mouse_button_t last_buttons{};
+        mouse_button_t _last_buttons{};
 
 #if defined(_WIN32)
         /// @brief The native window handle (SDL's Win32 window property), or nullptr.
-        HWND hwnd = nullptr;
+        HWND _hwnd = nullptr;
         /// @brief True between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE.
-        bool in_size_move = false;
+        bool _in_size_move = false;
         /// @brief Whether the 16 ms repair timer is currently installed.
-        bool size_move_timer_active = false;
+        bool _size_move_timer_active = false;
         /// @brief A repair frame is needed in the size-move modal loop.
-        bool modal_dirty = false;
+        bool _modal_dirty = false;
 
         /// @brief Install the process-wide SDL Windows message hook for @p hwnd.
         /// @param hwnd The window handle; nullptr is ignored.

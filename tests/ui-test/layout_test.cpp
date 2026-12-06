@@ -22,6 +22,7 @@
 #include <cstdio>
 
 #include "hwshqtb/gui/geometry.h"
+#include "hwshqtb/metaobject/event_dispatcher_t.h"
 #include "hwshqtb/metaobject/meta_object_t.h"
 #include "hwshqtb/metaobject/object_t.h"
 #include "hwshqtb/ui/box_layout_t.h"
@@ -36,7 +37,7 @@ using hwshqtb::metaobject::object_t;
 using hwshqtb::ui::box_orientation_enum;
 using hwshqtb::ui::grid_layout_t;
 using hwshqtb::ui::hbox_layout_t;
-using hwshqtb::ui::item_t;
+using hwshqtb::ui::item2d_t;
 using hwshqtb::ui::layout_t;
 using hwshqtb::ui::push_button_t;
 using hwshqtb::ui::size_policy_enum;
@@ -130,7 +131,7 @@ public:
 
 /// @brief A minimal NON-widget item: the item contract only (no layout, no control properties).
 ///        The grid must size it exactly like a widget because it asks items, not widgets.
-class item_probe_t final: public item_t {
+class item_probe_t final: public item2d_t {
 public:
     explicit item_probe_t(extent_t hint) noexcept:
         _hint(hint) { }
@@ -143,8 +144,8 @@ public:
         return extent_t{};
     }
 
-    item_t* hit(point_t local) const override {
-        return rect().contains(local) ? const_cast<item_probe_t*>(this) : nullptr;
+    item2d_t* hit(const ray_t& ray) const override {
+        return rect().contains(ray.pixel_origin()) ? const_cast<item_probe_t*>(this) : nullptr;
     }
 
 private:
@@ -414,11 +415,13 @@ int main() {
 
         // Resize the parent: set_geometry() re-lays out the children and asks for a repaint.
         // The tree keeps ONE request receiver (an object_t) on its root; this recorder stands in for the
-        // host that would otherwise move the pixels.
+        // host that would otherwise move the pixels. The request is queued (update_request_event_t), so
+        // the recorder must be drained before it can observe it.
         struct recorder_t final: ::hwshqtb::metaobject::object_t {
             int repaints = 0;
             bool event(::hwshqtb::metaobject::event_t* e) override {
-                if (e != nullptr && e->type() == ::hwshqtb::metaobject::event_type_enum::PAINT) {
+                if (e != nullptr
+                    && e->type() == ::hwshqtb::metaobject::event_type_enum::UPDATE_REQUEST) {
                     ++repaints;
                     return true;
                 }
@@ -427,10 +430,12 @@ int main() {
         };
         recorder_t recorder;
         parent.set_request_receiver(&recorder);
+        (void)::hwshqtb::metaobject::event_dispatcher_t::instance().send_posted_events();
         const int before = recorder.repaints;
         parent.set_geometry(rect_t{ 0, 0, 200, 50 });
         CHECK(a.geometry() == rect_t{ 0, 0, 100, 50 });
         CHECK(b.geometry() == rect_t{ 100, 0, 100, 50 });
+        (void)::hwshqtb::metaobject::event_dispatcher_t::instance().send_posted_events();
         CHECK(recorder.repaints > before);  // the children were placed through set_geometry()
 
         // Adding a widget child re-lays out the parent: the hook runs from set_parent().

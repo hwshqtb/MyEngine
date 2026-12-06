@@ -107,8 +107,7 @@ namespace hwshqtb::ui {
         _row_height = next;
         update_layout(); // re-clamp the offsets for the new content extent
         update(destination_rect());
-        content_change_event_t content_event; // a subclass's decoration may follow the row grid
-        (void)::hwshqtb::metaobject::core_application::send_event(this, &content_event);
+        content_changed(); // a subclass's decoration may follow the row grid
     }
 
     int abstract_item_view_t::row_height() const noexcept {
@@ -199,29 +198,29 @@ namespace hwshqtb::ui {
         return content_extent().width() > rect().width();
     }
 
-    bool abstract_item_view_t::handle_extra_key(const ::hwshqtb::gui::interaction_t& in) {
+    bool abstract_item_view_t::handle_extra_key(const ::hwshqtb::gui::input_t& in) {
         (void)in;
         return false; // the base's keys are the whole keyboard contract of a plain row view
     }
 
-    void abstract_item_view_t::content_change_event(content_change_event_t*) { }
+    void abstract_item_view_t::content_changed() { }
 
     bool abstract_item_view_t::event(::hwshqtb::metaobject::event_t* event) {
         if (event != nullptr) {
             switch (event->type()) {
-                case ::hwshqtb::metaobject::event_type_enum::UI_DATA_CHANGE:
-                    data_change_event(static_cast<data_change_event_t*>(event));
+                case ::hwshqtb::metaobject::event_type_enum::UI_DATA:
+                    data_event(static_cast<data_event_t*>(event));
                     event->accept();
                     return true;
-                case ::hwshqtb::metaobject::event_type_enum::UI_ROWS_CHANGE:
-                    rows_change_event(static_cast<rows_change_event_t*>(event));
+                case ::hwshqtb::metaobject::event_type_enum::UI_ROWS:
+                    rows_event(static_cast<rows_event_t*>(event));
                     event->accept();
                     return true;
                 default:
                     break;
             }
         }
-        return item_t::event(event);
+        return widget_t::event(event);
     }
 
     void abstract_item_view_t::paint_rows(::hwshqtb::gui::painter_t& painter) {
@@ -258,45 +257,76 @@ namespace hwshqtb::ui {
         }
     }
 
-    bool abstract_item_view_t::interact(const ::hwshqtb::gui::interaction_t& in) {
-        if (!is_enabled()) {
-            return false;
+    void abstract_item_view_t::device_event(::hwshqtb::gui::device_event_t* event) {
+        const ::hwshqtb::gui::pointer_t& pointer = event->pointer();
+        if (!enabled()) {
+            return;
+        }
+        update_layout(); // keep the bars and the offsets current before acting on them
+        // The pointer position is what the hovered row is derived from, so it is remembered for every
+        // pointer step: a scroll moves the content under a pointer that did not move, and the row
+        // under it then belongs to the new offset, not to the one the last pointer step saw.
+        const bool inside = rect().contains(pointer.position);
+        _has_hover_position = inside;
+        if (inside) {
+            _hover_position = pointer.position;
+        }
+        if (pointer.pressed) {
+            if (handle_press(pointer)) {
+                event->accept();
+            }
+            return;
+        }
+        if (pointer.released) {
+            if (handle_release(pointer)) {
+                event->accept();
+            }
+            return;
+        }
+        if (handle_move(pointer, inside)) {
+            event->accept();
+        }
+    }
+
+    void abstract_item_view_t::input_event(::hwshqtb::gui::input_event_t* event) {
+        const ::hwshqtb::gui::input_t& in = event->input();
+        if (!enabled()) {
+            return;
         }
         update_layout(); // keep the bars and the offsets current before acting on them
         if (in.key != 0 || !in.text_input.empty()) {
             // A key step carries no pointer position of its own: the remembered one stays the truth a
             // scroll has to re-derive the hovered row from.
-            return handle_key(in);
+            if (handle_key(in)) {
+                event->accept();
+            }
+            return;
         }
-        // The pointer position is what the hovered row is derived from, so it is remembered for every
-        // pointer step: a scroll moves the content under a pointer that did not move, and the row
-        // under it then belongs to the new offset, not to the one the last pointer step saw.
-        _has_hover_position = in.hovered;
-        if (in.hovered) {
-            _hover_position = in.mouse;
+        if (!(in.wheel == ::hwshqtb::gui::point_t{})) {
+            if (handle_wheel(in)) {
+                event->accept();
+            }
         }
-        if (in.mouse_pressed) {
-            return handle_press(in);
-        }
-        if (in.mouse_released) {
-            return handle_release(in);
-        }
-        if (in.wheel.x() != 0 || in.wheel.y() != 0) {
-            return handle_wheel(in);
-        }
-        return handle_move(in);
     }
 
-    void abstract_item_view_t::hover_event(hover_event_t* event) {
+    void abstract_item_view_t::hovered_event(hovered_event_t* event) {
+        // The widget state (hovered(), the signal and the repaint request) is widget_t's job: this
+        // override adds the row bookkeeping on top, so call the base FIRST — the pointer state the
+        // view paints from must already be written when the rows below are damaged.
+        widget_t::hovered_event(event);
         // Hover is per ROW, and rows are not items: set_hover_row() records exactly the old and new
-        // row bands, so marking the whole view here would repaint the content on every row change.
-        // An EXTERNAL clear (the pointer left the window, the router dropped the state) has no
-        // interaction step to record the row, so this handler drops the remembered row itself.
+        // row bands, so marking the whole view would repaint the content on every row change. An
+        // EXTERNAL clear (the pointer left the window, the world dropped the state) has no
+        // interaction step to record the row, so this handler drops the remembered position itself.
         if (event->hovered() || _hovered_row < 0) {
+            if (!event->hovered()) {
+                _has_hover_position = false;
+            }
             return;
         }
         const int row = _hovered_row;
         _hovered_row = -1;
+        _has_hover_position = false;
         damage_row(row);
     }
 
@@ -342,15 +372,15 @@ namespace hwshqtb::ui {
             return;
         }
         _data_connection = model->connect("data_changed(int,int) const", [this](int first, int last) {
-            data_change_event_t event{ first, last };
+            data_event_t event{ first, last };
             (void)::hwshqtb::metaobject::core_application::send_event(this, &event);
         });
         _inserted_connection = model->connect("rows_inserted(int,int) const", [this]() {
-            rows_change_event_t event;
+            rows_event_t event;
             (void)::hwshqtb::metaobject::core_application::send_event(this, &event);
         });
         _removed_connection = model->connect("rows_removed(int,int) const", [this]() {
-            rows_change_event_t event;
+            rows_event_t event;
             (void)::hwshqtb::metaobject::core_application::send_event(this, &event);
         });
         _reset_connection =
@@ -384,8 +414,7 @@ namespace hwshqtb::ui {
         reset_offsets();
         update_layout();
         update(destination_rect());
-        content_change_event_t content_event; // a subclass's decoration may come from the model
-        (void)::hwshqtb::metaobject::core_application::send_event(this, &content_event);
+        content_changed(); // a subclass's decoration may come from the model
         if (old_current != -1) {
             current_changed(-1);
         }
@@ -394,7 +423,7 @@ namespace hwshqtb::ui {
         }
     }
 
-    void abstract_item_view_t::data_change_event(data_change_event_t* event) {
+    void abstract_item_view_t::data_event(data_event_t* event) {
         int first = event->first();
         int last = event->last();
         const int count = visible_row_count();
@@ -415,7 +444,7 @@ namespace hwshqtb::ui {
         }
     }
 
-    void abstract_item_view_t::rows_change_event(rows_change_event_t*) {
+    void abstract_item_view_t::rows_event(rows_event_t*) {
         const int old_current = _current_row;
         update_layout(); // clamps the offsets and refreshes the bars' ranges
         const int count = visible_row_count();
@@ -438,9 +467,7 @@ namespace hwshqtb::ui {
             set_selection_rows(_selected_rows);
         }
         update(destination_rect());
-        content_change_event_t content_event; // the vertical bar can appear or disappear and move a
-                                             // subclass's band
-        (void)::hwshqtb::metaobject::core_application::send_event(this, &content_event);
+        content_changed(); // the vertical bar can appear or disappear and move a subclass's band
         if (old_current != _current_row) {
             current_changed(_current_row);
         }
@@ -627,8 +654,8 @@ namespace hwshqtb::ui {
         set_hovered(row >= 0);
     }
 
-    bool abstract_item_view_t::handle_key(const ::hwshqtb::gui::interaction_t& in) {
-        if (!has_focus() || !in.key_pressed) {
+    bool abstract_item_view_t::handle_key(const ::hwshqtb::gui::input_t& in) {
+        if (!focused() || !in.key_pressed) {
             return false;
         }
         if (handle_extra_key(in)) {
@@ -673,37 +700,38 @@ namespace hwshqtb::ui {
         return true;
     }
 
-    bool abstract_item_view_t::handle_press(const ::hwshqtb::gui::interaction_t& in) {
-        _press_row = row_at(in.mouse);
-        click_row(_press_row, in.modifiers);
-        (void)capture_pointer();
-        return true;
+    bool abstract_item_view_t::handle_press(const ::hwshqtb::gui::pointer_t& pointer) {
+        _press_row = row_at(pointer.position);
+        click_row(_press_row, pointer.modifiers);
+        return true; // the world's implicit grab delivers the release to this view
     }
 
-    bool abstract_item_view_t::handle_release(const ::hwshqtb::gui::interaction_t& in) {
+    bool abstract_item_view_t::handle_release(const ::hwshqtb::gui::pointer_t& pointer) {
         if (_press_row < 0) {
             return false;
         }
         const int pressed = _press_row;
         _press_row = -1;
-        if (in.hovered && row_at(in.mouse) == pressed) {
+        if (rect().contains(pointer.position) && row_at(pointer.position) == pressed) {
             row_activated(pressed);
         }
         return true;
     }
 
-    bool abstract_item_view_t::handle_wheel(const ::hwshqtb::gui::interaction_t& in) {
+    bool abstract_item_view_t::handle_wheel(const ::hwshqtb::gui::input_t& in) {
         const int step = default_style().pixel_metric(pixel_metric_enum::SCROLL_WHEEL_STEP);
         const int before = vertical_offset();
         const int before_horizontal = horizontal_offset();
         set_vertical_offset(vertical_offset() - in.wheel.y() * step); // a wheel away from the user scrolls up
         set_horizontal_offset(horizontal_offset() + in.wheel.x() * step);
-        set_hover_row(row_at(in.mouse));
+        // The wheel payload has no position: the row under the pointer is the one the last pointer
+        // step remembered (the wheel is delivered to the item the pointer is over).
+        set_hover_row(_has_hover_position ? row_at(_hover_position) : -1);
         return vertical_offset() != before || horizontal_offset() != before_horizontal;
     }
 
-    bool abstract_item_view_t::handle_move(const ::hwshqtb::gui::interaction_t& in) {
-        set_hover_row(in.hovered ? row_at(in.mouse) : -1);
+    bool abstract_item_view_t::handle_move(const ::hwshqtb::gui::pointer_t& pointer, bool inside) {
+        set_hover_row(inside ? row_at(pointer.position) : -1);
         return false; // a plain move is not claimed, so it keeps bubbling
     }
 
@@ -712,9 +740,9 @@ namespace hwshqtb::ui {
         const bool selected = is_row_selected(row);
         const bool current = row == _current_row;
         control_state_t state;
-        state.enabled = is_enabled();
-        state.hovered = row == _hovered_row && is_hovered();
-        state.focused = has_focus() && current;
+        state.enabled = enabled();
+        state.hovered = row == _hovered_row && hovered();
+        state.focused = focused() && current;
         state.checked = selected;
         const control_element_enum kind =
             selected ? control_element_enum::LIST_ROW_SELECTED : control_element_enum::LIST_ROW;

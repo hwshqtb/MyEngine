@@ -48,7 +48,7 @@
 #include "hwshqtb/metaobject/meta_object_t.h"
 #include "hwshqtb/metaobject/object_t.h"
 #include "hwshqtb/ui/abstract_item_view_t.h"
-#include "hwshqtb/ui/input_router_t.h"
+#include "hwshqtb/ui/world_t.h"
 #include "hwshqtb/ui/item_model_t.h"
 #include "hwshqtb/ui/list_view_t.h"
 #include "hwshqtb/ui/scroll_bar_t.h"
@@ -56,6 +56,7 @@
 #include "hwshqtb/ui/table_view_t.h"
 #include "hwshqtb/ui/tree_view_t.h"
 #include "hwshqtb/ui/widget_t.h"
+#include "step_dispatch_test.h"
 
 using namespace hwshqtb::gui;
 using namespace hwshqtb::metaobject;
@@ -407,9 +408,8 @@ private:
 interaction_t press(point_t local, std::uint32_t modifiers = 0) {
     interaction_t in;
     in.mouse = local;
-    in.mouse_down = true;
+    in.buttons = mouse_button_flag::LEFT;
     in.mouse_pressed = true;
-    in.hovered = true;
     in.modifiers = modifiers;
     return in;
 }
@@ -418,7 +418,6 @@ interaction_t release(point_t local, bool inside) {
     interaction_t in;
     in.mouse = local;
     in.mouse_released = true;
-    in.hovered = inside;
     return in;
 }
 
@@ -451,7 +450,7 @@ void paint_into(abstract_item_view_t& view, image_t& image) {
     painter_t painter{ image };
     painter.begin();
     painter.clear(color_t::white_color());
-    view.render(painter);
+    paint_tree(view, painter, region_t{ painter.clip_rect() });
     painter.end();
 }
 
@@ -917,7 +916,7 @@ void test_hit_test() {
     node_t* const b = model.add_node(nullptr, "B");
     model.add_node(b, "B0");
 
-    tree_view_t view;
+    tree_view_t& view = *new tree_view_t;
     view.set_geometry(rect_t{ 0, 0, 240, 200 });
     view.set_model(&model);
     const item_index_t a_index = model.index_of(a);
@@ -941,40 +940,41 @@ void test_hit_test() {
     // current row nor the selection moved and the press recorded no pressed ROW. The router owns the
     // implicit grab of any press, so the capture flag itself says nothing about which part was hit;
     // the observable difference is the release below (an expander press never activates a row).
-    input_router_t router{ view };
+    world_t world;
+    world.add_item(&view);
     int activations = 0;
     view.connect("row_activated(int) const", [&activations]() { ++activations; });
     const rect_t box_b = expander_box(view, 1, 0);
     const point_t box_b_centre{ box_b.x() + box_b.width() / 2, box_b.y() + box_b.height() / 2 };
-    CHECK(router.dispatch(press(box_b_centre)));
+    CHECK(world.dispatch_input(press(box_b_centre)));
     CHECK(view.is_expanded(b_index));
     CHECK(view.visible_row_count() == 3);
     CHECK(view.current_row() == 0);
     CHECK(view.current_index() == a_index);
     CHECK(view.selected_rows() == (std::vector<int>{ 0 }));
     // The release after it therefore activates nothing, even at the same point.
-    CHECK(!router.dispatch(release(box_b_centre, true)));
+    CHECK(!world.dispatch_input(release(box_b_centre, true)));
     CHECK(activations == 0);
 
     // The same point pressed a second time collapses it again, still without touching the selection.
-    CHECK(router.dispatch(press(box_b_centre)));
+    CHECK(world.dispatch_input(press(box_b_centre)));
     CHECK(!view.is_expanded(b_index));
     CHECK(view.visible_row_count() == 2);
     CHECK(view.current_index() == a_index);
     CHECK(view.selected_rows() == (std::vector<int>{ 0 }));
-    CHECK(!router.dispatch(release(box_b_centre, true)));
+    CHECK(!world.dispatch_input(release(box_b_centre, true)));
 
     // A press on the TEXT of a row is an ordinary row press: it selects that row, and the release on it
     // activates it — the contrast with the expander press above.
-    CHECK(router.dispatch(press(point_t{ text_left(view, 0) + 2, 35 })));
+    CHECK(world.dispatch_input(press(point_t{ text_left(view, 0) + 2, 35 })));
     CHECK(view.current_row() == 1);
     CHECK(view.current_index() == b_index);
     CHECK(view.selected_rows() == (std::vector<int>{ 1 }));
-    CHECK(router.dispatch(release(point_t{ text_left(view, 0) + 2, 35 }, true)));
+    CHECK(world.dispatch_input(release(point_t{ text_left(view, 0) + 2, 35 }, true)));
     CHECK(activations == 1);
 
     // A press in the blank area below the last row clears the current row and the selection.
-    CHECK(router.dispatch(press(point_t{ 100, 100 })));
+    CHECK(world.dispatch_input(press(point_t{ 100, 100 })));
     CHECK(view.current_row() == -1);
     CHECK(view.selected_rows().empty());
     CHECK(!view.index_at(point_t{ 100, 100 }).is_valid());
@@ -991,12 +991,13 @@ void test_keyboard() {
     model.add_node(a, "A1");
     node_t* const b = model.add_node(nullptr, "B");
 
-    tree_view_t view;
+    tree_view_t& view = *new tree_view_t;
     view.set_geometry(rect_t{ 0, 0, 240, 300 });
     view.set_model(&model);
-    input_router_t router{ view };
-    router.set_focus(&view);
-    CHECK(view.has_focus());
+    world_t world;
+    world.add_item(&view);
+    world.set_focus(&view);
+    CHECK(view.focused());
 
     const item_index_t a_index = model.index_of(a);
     const item_index_t a0_index = model.index_of(a0);
@@ -1006,64 +1007,64 @@ void test_keyboard() {
     CHECK(probe.attach(view));
 
     // Down establishes the first row; Right expands it and leaves the current row on the node.
-    CHECK(router.dispatch(key_step(interaction_t::down_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::down_key)));
     CHECK(view.current_row() == 0);
-    CHECK(router.dispatch(key_step(interaction_t::right_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::right_key)));
     CHECK(view.is_expanded(a_index));
     CHECK(view.current_row() == 0);
     CHECK(view.visible_row_count() == 4);
     // Right on an expanded node enters its first child, which is the very next visible row.
-    CHECK(router.dispatch(key_step(interaction_t::right_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::right_key)));
     CHECK(view.current_row() == 1);
     CHECK(view.current_index() == a0_index);
     // The same for the grandchild level.
-    CHECK(router.dispatch(key_step(interaction_t::right_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::right_key)));
     CHECK(view.is_expanded(a0_index));
     CHECK(view.current_row() == 1);
     CHECK(view.visible_row_count() == 5);
-    CHECK(router.dispatch(key_step(interaction_t::right_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::right_key)));
     CHECK(view.current_row() == 2);
     CHECK(view.current_index() == a00_index);
     // Right on a leaf does nothing: there is nothing to open and no child to enter.
-    CHECK(router.dispatch(key_step(interaction_t::right_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::right_key)));
     CHECK(view.current_row() == 2);
 
     // Left on a leaf climbs to its parent.
-    CHECK(router.dispatch(key_step(interaction_t::left_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::left_key)));
     CHECK(view.current_row() == 1);
     CHECK(view.current_index() == a0_index);
     // Left on an expanded node collapses it and stays.
-    CHECK(router.dispatch(key_step(interaction_t::left_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::left_key)));
     CHECK(!view.is_expanded(a0_index));
     CHECK(view.current_row() == 1);
     CHECK(view.visible_row_count() == 4);
     // Left on a collapsed node climbs one level.
-    CHECK(router.dispatch(key_step(interaction_t::left_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::left_key)));
     CHECK(view.current_row() == 0);
     CHECK(view.current_index() == a_index);
     // A top-level node has no parent to climb to; a collapsed one has nothing to collapse either.
-    CHECK(router.dispatch(key_step(interaction_t::left_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::left_key)));
     CHECK(!view.is_expanded(a_index));
     CHECK(view.current_row() == 0);
-    CHECK(router.dispatch(key_step(interaction_t::left_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::left_key)));
     CHECK(view.current_row() == 0);
     CHECK(view.visible_row_count() == 2);
 
     // The inherited navigation runs on the VISIBLE rows: Down from the first row reaches the second
     // top-level node, not the first node of the model's second level.
-    CHECK(router.dispatch(key_step(interaction_t::down_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::down_key)));
     CHECK(view.current_row() == 1);
     CHECK(view.current_index() == b_index);
-    CHECK(router.dispatch(key_step(interaction_t::up_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::up_key)));
     CHECK(view.current_row() == 0);
     // A page is the number of whole visible rows (300 / 30 == 10), clamped to the last row.
-    CHECK(router.dispatch(key_step(interaction_t::page_down_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::page_down_key)));
     CHECK(view.current_row() == 1);
-    CHECK(router.dispatch(key_step(interaction_t::page_up_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::page_up_key)));
     CHECK(view.current_row() == 0);
-    CHECK(router.dispatch(key_step(interaction_t::end_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::end_key)));
     CHECK(view.current_row() == 1);
-    CHECK(router.dispatch(key_step(interaction_t::home_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::home_key)));
     CHECK(view.current_row() == 0);
 
     // Return is still the inherited row activation.
@@ -1073,7 +1074,7 @@ void test_keyboard() {
         ++activations;
         activated_row = row;
     });
-    CHECK(router.dispatch(key_step(interaction_t::return_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::return_key)));
     CHECK(activations == 1);
     CHECK(activated_row == 0);
 
@@ -1114,43 +1115,43 @@ void test_selection() {
 
     // SINGLE is the default: the clicked row is the whole selection and the current node.
     CHECK(view.selection_mode() == selection_mode_enum::SINGLE);
-    CHECK(view.interact(press(point_t{ 40, 65 }))); // row 2: A1
+    CHECK(dispatch_step(view, press(point_t{ 40, 65 }))); // row 2: A1
     CHECK(view.current_row() == 2);
     CHECK(view.current_index() == model.index_of(a->children[1]));
     CHECK(view.selected_rows() == (std::vector<int>{ 2 }));
-    CHECK(view.interact(release(point_t{ 40, 65 }, true)));
+    CHECK(dispatch_step(view, release(point_t{ 40, 65 }, true)));
     CHECK(selection_signals == 1);
 
     // MULTI: a plain click selects one row and sets the anchor, Ctrl toggles, Shift extends.
     view.set_selection_mode(selection_mode_enum::MULTI);
     selection_signals = 0;
-    view.interact(press(point_t{ 40, 5 })); // row 0: A
-    view.interact(release(point_t{ 40, 5 }, true));
+    dispatch_step(view, press(point_t{ 40, 5 })); // row 0: A
+    dispatch_step(view, release(point_t{ 40, 5 }, true));
     CHECK(view.selected_rows() == (std::vector<int>{ 0 }));
-    view.interact(press(point_t{ 40, 65 }, modifiers_of(modifier_flag::CONTROL)));
-    view.interact(release(point_t{ 40, 65 }, true));
+    dispatch_step(view, press(point_t{ 40, 65 }, modifiers_of(modifier_flag::CONTROL)));
+    dispatch_step(view, release(point_t{ 40, 65 }, true));
     CHECK(view.selected_rows() == (std::vector<int>{ 0, 2 }));
     CHECK(view.current_row() == 2);
-    view.interact(press(point_t{ 40, 125 }, modifiers_of(modifier_flag::SHIFT)));
-    view.interact(release(point_t{ 40, 125 }, true));
+    dispatch_step(view, press(point_t{ 40, 125 }, modifiers_of(modifier_flag::SHIFT)));
+    dispatch_step(view, release(point_t{ 40, 125 }, true));
     // Shift extends from the anchor (row 0) to the clicked row (4): the whole visible range.
     CHECK(view.selected_rows() == (std::vector<int>{ 0, 1, 2, 3, 4 }));
     CHECK(view.current_row() == 4);
-    view.interact(press(point_t{ 40, 35 }, modifiers_of(modifier_flag::CONTROL)));
-    view.interact(release(point_t{ 40, 35 }, true));
+    dispatch_step(view, press(point_t{ 40, 35 }, modifiers_of(modifier_flag::CONTROL)));
+    dispatch_step(view, release(point_t{ 40, 35 }, true));
     CHECK(view.selected_rows() == (std::vector<int>{ 0, 2, 3, 4 }));
     CHECK(view.current_row() == 1);
 
     // The selection is a set of VISIBLE ROWS: the clicked depth-1 row is row 1, not a node path.
-    view.interact(press(point_t{ 40, 35 }));
-    view.interact(release(point_t{ 40, 35 }, true));
+    dispatch_step(view, press(point_t{ 40, 35 }));
+    dispatch_step(view, release(point_t{ 40, 35 }, true));
     CHECK(view.selected_rows() == (std::vector<int>{ 1 }));
     CHECK(view.current_index() == model.index_of(a0));
 
     // Shift extends from the anchor (row 1, set by the plain click above) to the clicked row 3: the
     // range is the VISIBLE rows in between, across depths.
-    view.interact(press(point_t{ 40, 95 }, modifiers_of(modifier_flag::SHIFT)));
-    view.interact(release(point_t{ 40, 95 }, true));
+    dispatch_step(view, press(point_t{ 40, 95 }, modifiers_of(modifier_flag::SHIFT)));
+    dispatch_step(view, release(point_t{ 40, 95 }, true));
     CHECK(view.current_row() == 3); // B
     CHECK(view.selected_rows() == (std::vector<int>{ 1, 2, 3 }));
 
@@ -1233,7 +1234,7 @@ void test_notifications() {
         CHECK(view.content_width() == 120);
         scroll_bar_t* const horizontal = bar_of(view, orientation_enum::HORIZONTAL);
         CHECK(horizontal != nullptr);
-        CHECK(!horizontal->is_visible());
+        CHECK(!horizontal->visible());
 
         model.set_name(first, std::string(40, 'L'));
         clear_damages(view);
@@ -1242,7 +1243,7 @@ void test_notifications() {
         CHECK(model.data_calls == 1);
         // 8 (padding) + 12 (expander column) + 8 (padding) + 40 glyphs x 6 pixels + 8 (trailing padding)
         CHECK(view.content_width() == 8 + 12 + 8 + 40 * 6 + 8);
-        CHECK(horizontal->is_visible());
+        CHECK(horizontal->visible());
         // The rows' geometry moved with the horizontal range: the destination is the unit of repaint.
         CHECK(covers(view.damage(), view.destination_rect()));
     }
@@ -1274,7 +1275,7 @@ void test_notifications() {
         // shown, one row below its parent.
         CHECK(view.is_expanded(model.index_of(roots[2])));
         CHECK(view.index_at(point_t{ 5, 4 * 30 + 5 }) == model.index_of(kid));
-        // The inserted row is addressable through the rebuilt list, and the row that used to hold r0
+        // The inserted row is addressable through the rebuilt list, and the row that held r0
         // now holds the inserted node.
         CHECK(view.index_at(point_t{ 5, 5 }) == model.top_index(0));
         CHECK(view.index_at(point_t{ 5, 35 }) == model.index_of(roots[0]));
@@ -1377,8 +1378,8 @@ void test_regressions() {
         scroll_bar_t* const horizontal = bar_of(view, orientation_enum::HORIZONTAL);
         CHECK(vertical != nullptr);
         CHECK(horizontal != nullptr);
-        CHECK(vertical->is_visible());
-        CHECK(!horizontal->is_visible()); // content_width() still follows the body
+        CHECK(vertical->visible());
+        CHECK(!horizontal->visible()); // content_width() still follows the body
         CHECK(vertical->maximum() == 100 * 30 - 160);
         image_t image{ extent_t{ 240, 160 } };
         model.forget_calls();
@@ -1400,7 +1401,7 @@ void test_regressions() {
         CHECK(view.content_width() == 3 * 80);
         scroll_bar_t* const vertical = bar_of(view, orientation_enum::VERTICAL);
         CHECK(vertical != nullptr);
-        CHECK(vertical->is_visible());
+        CHECK(vertical->visible());
         image_t image{ extent_t{ 240, 180 } };
         model.forget_calls();
         paint_into(view, image);

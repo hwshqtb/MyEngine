@@ -15,8 +15,8 @@
 //     isConst(), methodIndexes(), fromSignal() (via from_method() — see its comment),
 //     fromSignalOfNullSignalIsInvalid(), returnMetaType()
 //   ported with documented differences (each marked at its site):
-//     method()         access() — ACCEPTED DIFFERENCE (owner-approved; see its comment);
-//                      the Slot kind — ACCEPTED DIFFERENCE (owner-approved);
+//     method()         access() — ACCEPTED DIFFERENCE (see its comment);
+//                      the Slot kind — ACCEPTED DIFFERENCE;
 //                      typeName() != 0 and the bulk parameter-type accessors — NO COUNTERPART
 //                      (the query shape differs; the per-index API covers the asserted fact)
 //   not ported: none — the qmetamethod port asserts every Qt 6.8 assertion it can express.
@@ -48,8 +48,7 @@
 //     objectNameChanged have object_t counterparts (destroyed / object_name_changed); destroyed is the
 //     inherited signal from_signal() resolves through from_method().
 //   * QMetaType::fromType<T>() / qMetaTypeId<T>() -> meta_type_t::from_type<T>(); no declaration is
-//     involved (the interface is produced on demand), which is why this file no longer declares the
-//     QVariant stand-in any_t either.
+//     involved (the interface is produced on demand), so no QVariant stand-in is declared here.
 //   * QMetaMethod::tag() is a bare QByteArray; meta_method_t::tag(type_name) is keyed by the
 //     annotation's normalised type name. Every row's `tag() == ""` is therefore
 //     tag("const char*") == nullptr (make_str_tag carries a `const char*`), Q_REVISION(42) becomes
@@ -84,19 +83,19 @@ using namespace hwshqtb::metaobject;
 // ---------------------------------------------------------------------------
 // Qt's fixture types, at GLOBAL scope: a type declared inside an anonymous namespace has no stable
 // global name, so the canonical namer reports it as an error. Global scope gives them plain, stable
-// names ("method_test_object").
+// names ("method_test_object_t").
 // ---------------------------------------------------------------------------
 
 // Qt's `struct CustomType { };`
-struct custom_type { };
+struct custom_type_t { };
 
 // Qt's `struct CustomUnregisteredType { };`. The name records the pre-Qt-6 situation; since Qt 6.0
 // parameter types register themselves, and here the declaration below is what gives the type its
 // metatype — the same end state (a valid metatype in the parameter-type column).
-struct custom_unregistered_type { };
+struct custom_unregistered_type_t { };
 
 // Qt's MyGadget (Q_GADGET): a value type, not an object_t, reached as static_meta_object.
-struct my_gadget {
+struct my_gadget_t {
     GADGET
 
 public:
@@ -118,42 +117,42 @@ public:
         return m_value;
     }
 };
-META_OBJECT(my_gadget);
+META_OBJECT(my_gadget_t);
 
 // Qt's MethodTestObject: every Q_INVOKABLE method, public slot and signal of the Qt fixture, with the
 // same shapes. The slots are ordinary members here — this library has no compile-time slot marker —
-// and method() carries the owner-approved accepted-difference note for that.
-struct method_test_object: object_t {
+// and method() carries the accepted-difference note for that.
+struct method_test_object_t: object_t {
     OBJECT
 
 public:
-    method_test_object() { }
-    method_test_object(int constructor_int_arg) { }
-    method_test_object(double constructor_qreal_arg) { }
-    method_test_object(const std::string& constructor_qstring_arg) { }
-    method_test_object(custom_type constructor_custom_type_arg) { }
-    method_test_object(custom_unregistered_type constructor_custom_unregistered_type_arg) { }
-    method_test_object(bool bool_arg, int int_arg, unsigned int uint_arg,
+    method_test_object_t() { }
+    method_test_object_t(int constructor_int_arg) { }
+    method_test_object_t(double constructor_qreal_arg) { }
+    method_test_object_t(const std::string& constructor_qstring_arg) { }
+    method_test_object_t(custom_type_t constructor_custom_type_arg) { }
+    method_test_object_t(custom_unregistered_type_t constructor_custom_unregistered_type_arg) { }
+    method_test_object_t(bool bool_arg, int int_arg, unsigned int uint_arg,
                        long long longlong_arg, unsigned long long ulonglong_arg, double double_arg,
                        long long_arg, short short_arg, char char_arg, unsigned long ulong_arg,
                        unsigned short ushort_arg, unsigned char uchar_arg, float float_arg) { }
-    method_test_object(bool, int) { }
+    method_test_object_t(bool, int) { }
 
     // Q_INVOKABLE methods.
     void void_invokable() const { }
     void void_invokable_int(int void_invokable_int_arg) { }
     void void_invokable_qreal(double void_invokable_qreal_arg) { }
     void void_invokable_qstring(const std::string& void_invokable_qstring_arg) { }
-    void void_invokable_custom_type(custom_type void_invokable_custom_type_arg) { }
-    void void_invokable_custom_unregistered_type(custom_unregistered_type void_invokable_custom_unregistered_type_arg) { }
+    void void_invokable_custom_type(custom_type_t void_invokable_custom_type_arg) { }
+    void void_invokable_custom_unregistered_type(custom_unregistered_type_t void_invokable_custom_unregistered_type_arg) { }
     bool bool_invokable() { return true; }
     double qreal_invokable() { return 1.0; }
     std::string qstring_invokable() { return { }; }
     // The make_str_tag() positive for tag(): a string annotation on a method that is deliberately
     // NOT in the method_data() row table below — all 42 rows assert an ABSENT tag, so the tagged
     // method has to be outside that table for the two facts to stay consistent.
-    [[= make_str_tag("port_tag")]] custom_type custom_type_invokable() { return { }; }
-    custom_unregistered_type custom_unregistered_type_invokable() { return { }; }
+    [[= make_str_tag("port_tag")]] custom_type_t custom_type_invokable() { return { }; }
+    custom_unregistered_type_t custom_unregistered_type_invokable() { return { }; }
     any_t qvariant_invokable_bool_int_uint_longlong_ulonglong_double_long_short_char_ulong_ushort_uchar_float(
         bool bool_arg, int int_arg, unsigned int uint_arg, long long longlong_arg,
         unsigned long long ulonglong_arg, double double_arg, long long_arg, short short_arg,
@@ -169,13 +168,13 @@ public:
     void void_slot_int(int void_slot_int_arg) { }
     void void_slot_qreal(double void_slot_qreal_arg) { }
     void void_slot_qstring(const std::string& void_slot_qstring_arg) { }
-    void void_slot_custom_type(custom_type void_slot_custom_type_arg) { }
-    void void_slot_custom_unregistered_type(custom_unregistered_type void_slot_custom_unregistered_type_arg) { }
+    void void_slot_custom_type(custom_type_t void_slot_custom_type_arg) { }
+    void void_slot_custom_unregistered_type(custom_unregistered_type_t void_slot_custom_unregistered_type_arg) { }
     bool bool_slot() { return true; }
     double qreal_slot() { return 1.0; }
     std::string qstring_slot() { return { }; }
-    custom_type custom_type_slot() { return { }; }
-    custom_unregistered_type custom_unregistered_type_slot() { return { }; }
+    custom_type_t custom_type_slot() { return { }; }
+    custom_unregistered_type_t custom_unregistered_type_slot() { return { }; }
     any_t qvariant_slot_bool_int_uint_longlong_ulonglong_double_long_short_char_ulong_ushort_uchar_float(
         bool bool_arg, int int_arg, unsigned int uint_arg, long long longlong_arg,
         unsigned long long ulonglong_arg, double double_arg, long long_arg, short short_arg,
@@ -192,13 +191,13 @@ public:
     [[= make_signal()]] void void_signal_int(int void_signal_int_arg) const { }
     [[= make_signal()]] void void_signal_qreal(double void_signal_qreal_arg) const { }
     [[= make_signal()]] void void_signal_qstring(const std::string& void_signal_qstring_arg) const { }
-    [[= make_signal()]] void void_signal_custom_type(custom_type void_signal_custom_type_arg) const { }
-    [[= make_signal()]] void void_signal_custom_unregistered_type(custom_unregistered_type void_signal_custom_unregistered_type_arg) const { }
+    [[= make_signal()]] void void_signal_custom_type(custom_type_t void_signal_custom_type_arg) const { }
+    [[= make_signal()]] void void_signal_custom_unregistered_type(custom_unregistered_type_t void_signal_custom_unregistered_type_arg) const { }
     [[= make_signal()]] bool bool_signal() const { return true; }
     [[= make_signal()]] double qreal_signal() const { return 1.0; }
     [[= make_signal()]] std::string qstring_signal() const { return { }; }
-    [[= make_signal()]] custom_type custom_type_signal() const { return { }; }
-    [[= make_signal()]] custom_unregistered_type custom_unregistered_type_signal() const { return { }; }
+    [[= make_signal()]] custom_type_t custom_type_signal() const { return { }; }
+    [[= make_signal()]] custom_unregistered_type_t custom_unregistered_type_signal() const { return { }; }
     [[= make_signal()]] any_t qvariant_signal_bool_int_uint_longlong_ulonglong_double_long_short_char_ulong_ushort_uchar_float(
         bool bool_arg, int int_arg, unsigned int uint_arg, long long longlong_arg,
         unsigned long long ulonglong_arg, double double_arg, long long_arg, short short_arg,
@@ -215,10 +214,10 @@ public:
 // reflection-built table stores.
 // ---------------------------------------------------------------------------
 
-META_OBJECT(method_test_object);
+META_OBJECT(method_test_object_t);
 
 // Qt's MyTestClass: one slot-shaped method and one signal.
-struct my_test_class: object_t {
+struct my_test_class_t: object_t {
     OBJECT
 
 public:
@@ -231,7 +230,7 @@ public:
     // revision, so revision_t{42, 0} is its counterpart payload; revision_tag() below reads it back
     // through tag("hwshqtb::metaobject::revision_t"). The method itself is also what returnMetaType() /
     // parameterMetaType() / parameterTypeName() look up.
-    [[= make_tag(revision_t{42, 0})]] my_gadget do_stuff(int, float, my_gadget) {
+    [[= make_tag(revision_t{42, 0})]] my_gadget_t do_stuff(int, float, my_gadget_t) {
         return { };
     }
     // Two members with the IDENTICAL function type (void() const). from_method() must tell them apart
@@ -240,7 +239,7 @@ public:
     void same_shape_a() const { }
     void same_shape_b() const { }
 };
-META_OBJECT(my_test_class);
+META_OBJECT(my_test_class_t);
 
 namespace qmetamethod_test {
 
@@ -334,7 +333,7 @@ void compare_compiles() {
 // the std::string handle: param_type() resolves the parameter under its BARE spelling, so a declared
 // `const std::string&` parameter answers the std::string metatype — exactly Qt's answer for QString.
 // ---------------------------------------------------------------------------
-struct method_row {
+struct method_row_t {
     std::string signature;
     std::string return_type_name;
     meta_type_t return_type;
@@ -351,12 +350,12 @@ struct method_row {
     std::vector<const char*> param_names;
 };
 
-method_row make_row(method_kind_enum kind, bool kind_is_asserted, std::string signature,
+method_row_t make_row(method_kind_enum kind, bool kind_is_asserted, std::string signature,
                     std::string return_type_name, meta_type_t return_type,
                     std::vector<const char*> param_type_names,
                     std::vector<meta_type_t> param_types,
                     std::vector<const char*> param_names) {
-    method_row row;
+    method_row_t row;
     row.kind = kind;
     row.kind_is_asserted = kind_is_asserted;
     row.signature = std::move(signature);
@@ -368,7 +367,7 @@ method_row make_row(method_kind_enum kind, bool kind_is_asserted, std::string si
     return row;
 }
 
-method_row signal_row(std::string signature, std::vector<const char*> param_type_names,
+method_row_t signal_row(std::string signature, std::vector<const char*> param_type_names,
                       std::vector<meta_type_t> param_types,
                       std::vector<const char*> param_names,
                       std::string return_type_name = "void",
@@ -377,7 +376,7 @@ method_row signal_row(std::string signature, std::vector<const char*> param_type
         return_type, std::move(param_type_names), std::move(param_types), std::move(param_names));
 }
 
-method_row invokable_row(std::string signature, std::vector<const char*> param_type_names,
+method_row_t invokable_row(std::string signature, std::vector<const char*> param_type_names,
                          std::vector<meta_type_t> param_types,
                          std::vector<const char*> param_names,
                          std::string return_type_name = "void",
@@ -387,8 +386,8 @@ method_row invokable_row(std::string signature, std::vector<const char*> param_t
 }
 
 // Qt declares these in a `public slots:` block. The library has no compile-time slot marker, so the
-// row records "no kind assertion": method() carries the owner-approved accepted-difference note.
-method_row slot_row(std::string signature, std::vector<const char*> param_type_names,
+// row records "no kind assertion": method() carries the accepted-difference note.
+method_row_t slot_row(std::string signature, std::vector<const char*> param_type_names,
                     std::vector<meta_type_t> param_types,
                     std::vector<const char*> param_names,
                     std::string return_type_name = "void",
@@ -399,13 +398,13 @@ method_row slot_row(std::string signature, std::vector<const char*> param_type_n
 
 // A constructor has no return type: Qt's returnType column is QMetaType::UnknownType (id 0) and its
 // returnTypeName is empty; the counterpart here is an empty name and an invalid meta_type_t.
-method_row constructor_row(std::string signature, std::vector<const char*> param_type_names,
+method_row_t constructor_row(std::string signature, std::vector<const char*> param_type_names,
                            std::vector<meta_type_t> param_types,
                            std::vector<const char*> param_names) {
     // Qt: this row's methodType() is QMetaMethod::ConstructorMethod. Our method_kind_enum has no such
     // value (a constructor is a meta_constructor_t with a constructor_info_t row that has no kind
     // column at all), so the row is marked with its own flag instead — see the DEVIATION in method().
-    method_row row = make_row(method_kind_enum::PLAIN_METHOD, false, std::move(signature), std::string{ },
+    method_row_t row = make_row(method_kind_enum::PLAIN_METHOD, false, std::move(signature), std::string{ },
         meta_type_t::resolve_global(std::string_view{ }), std::move(param_type_names),
         std::move(param_types), std::move(param_names));
     row.is_constructor = true;
@@ -423,14 +422,14 @@ const std::string k_qstring_cref_name = "const " + k_qstring_type_name + "&";
 const std::string k_qstring_canonical_name = std::string(meta_info_t::canonical_name<std::string>());
 const std::string k_qstring_canonical_cref = "const " + k_qstring_canonical_name + "&";
 
-std::vector<method_row> build_method_rows() {
-    std::vector<method_row> rows;
+std::vector<method_row_t> build_method_rows() {
+    std::vector<method_row_t> rows;
 
     // ---- void / no parameters ----
     rows.push_back(signal_row("void_signal() const", { }, { }, { }));
     rows.push_back(invokable_row("void_invokable() const", { }, { }, { }));
     rows.push_back(slot_row("void_slot()", { }, { }, { }));
-    rows.push_back(constructor_row("method_test_object()", { }, { }, { }));
+    rows.push_back(constructor_row("method_test_object_t()", { }, { }, { }));
     rows.push_back(signal_row("void_signal_void() const", { }, { }, { }));
 
     // ---- int ----
@@ -440,7 +439,7 @@ std::vector<method_row> build_method_rows() {
         { "int" }, { meta_type_t::from_type<int>() }, { "void_invokable_int_arg" }));
     rows.push_back(slot_row("void_slot_int(int)",
         { "int" }, { meta_type_t::from_type<int>() }, { "void_slot_int_arg" }));
-    rows.push_back(constructor_row("method_test_object(int)",
+    rows.push_back(constructor_row("method_test_object_t(int)",
         { "int" }, { meta_type_t::from_type<int>() }, { "constructor_int_arg" }));
 
     // ---- qreal -> double ----
@@ -450,7 +449,7 @@ std::vector<method_row> build_method_rows() {
         { "double" }, { meta_type_t::from_type<double>() }, { "void_invokable_qreal_arg" }));
     rows.push_back(slot_row("void_slot_qreal(double)",
         { "double" }, { meta_type_t::from_type<double>() }, { "void_slot_qreal_arg" }));
-    rows.push_back(constructor_row("method_test_object(double)",
+    rows.push_back(constructor_row("method_test_object_t(double)",
         { "double" }, { meta_type_t::from_type<double>() }, { "constructor_qreal_arg" }));
 
     // ---- QString -> const std::string& ----
@@ -464,31 +463,31 @@ std::vector<method_row> build_method_rows() {
         { k_qstring_cref_name.c_str() }, { meta_type_t::from_type<std::string>() }, { "void_invokable_qstring_arg" }));
     rows.push_back(slot_row("void_slot_qstring(" + k_qstring_canonical_cref + ")",
         { k_qstring_cref_name.c_str() }, { meta_type_t::from_type<std::string>() }, { "void_slot_qstring_arg" }));
-    rows.push_back(constructor_row("method_test_object(" + k_qstring_canonical_cref + ")",
+    rows.push_back(constructor_row("method_test_object_t(" + k_qstring_canonical_cref + ")",
         { k_qstring_cref_name.c_str() }, { meta_type_t::from_type<std::string>() }, { "constructor_qstring_arg" }));
 
     // ---- CustomType ----
-    rows.push_back(signal_row("void_signal_custom_type(custom_type) const",
-        { "custom_type" }, { meta_type_t::from_type<custom_type>() }, { "void_signal_custom_type_arg" }));
-    rows.push_back(invokable_row("void_invokable_custom_type(custom_type)",
-        { "custom_type" }, { meta_type_t::from_type<custom_type>() }, { "void_invokable_custom_type_arg" }));
-    rows.push_back(slot_row("void_slot_custom_type(custom_type)",
-        { "custom_type" }, { meta_type_t::from_type<custom_type>() }, { "void_slot_custom_type_arg" }));
-    rows.push_back(constructor_row("method_test_object(custom_type)",
-        { "custom_type" }, { meta_type_t::from_type<custom_type>() }, { "constructor_custom_type_arg" }));
+    rows.push_back(signal_row("void_signal_custom_type(custom_type_t) const",
+        { "custom_type_t" }, { meta_type_t::from_type<custom_type_t>() }, { "void_signal_custom_type_arg" }));
+    rows.push_back(invokable_row("void_invokable_custom_type(custom_type_t)",
+        { "custom_type_t" }, { meta_type_t::from_type<custom_type_t>() }, { "void_invokable_custom_type_arg" }));
+    rows.push_back(slot_row("void_slot_custom_type(custom_type_t)",
+        { "custom_type_t" }, { meta_type_t::from_type<custom_type_t>() }, { "void_slot_custom_type_arg" }));
+    rows.push_back(constructor_row("method_test_object_t(custom_type_t)",
+        { "custom_type_t" }, { meta_type_t::from_type<custom_type_t>() }, { "constructor_custom_type_arg" }));
 
     // ---- CustomUnregisteredType (a valid metatype since Qt 6 auto-registers parameter types) ----
-    rows.push_back(signal_row("void_signal_custom_unregistered_type(custom_unregistered_type) const",
-        { "custom_unregistered_type" }, { meta_type_t::from_type<custom_unregistered_type>() },
+    rows.push_back(signal_row("void_signal_custom_unregistered_type(custom_unregistered_type_t) const",
+        { "custom_unregistered_type_t" }, { meta_type_t::from_type<custom_unregistered_type_t>() },
         { "void_signal_custom_unregistered_type_arg" }));
-    rows.push_back(invokable_row("void_invokable_custom_unregistered_type(custom_unregistered_type)",
-        { "custom_unregistered_type" }, { meta_type_t::from_type<custom_unregistered_type>() },
+    rows.push_back(invokable_row("void_invokable_custom_unregistered_type(custom_unregistered_type_t)",
+        { "custom_unregistered_type_t" }, { meta_type_t::from_type<custom_unregistered_type_t>() },
         { "void_invokable_custom_unregistered_type_arg" }));
-    rows.push_back(slot_row("void_slot_custom_unregistered_type(custom_unregistered_type)",
-        { "custom_unregistered_type" }, { meta_type_t::from_type<custom_unregistered_type>() },
+    rows.push_back(slot_row("void_slot_custom_unregistered_type(custom_unregistered_type_t)",
+        { "custom_unregistered_type_t" }, { meta_type_t::from_type<custom_unregistered_type_t>() },
         { "void_slot_custom_unregistered_type_arg" }));
-    rows.push_back(constructor_row("method_test_object(custom_unregistered_type)",
-        { "custom_unregistered_type" }, { meta_type_t::from_type<custom_unregistered_type>() },
+    rows.push_back(constructor_row("method_test_object_t(custom_unregistered_type_t)",
+        { "custom_unregistered_type_t" }, { meta_type_t::from_type<custom_unregistered_type_t>() },
         { "constructor_custom_unregistered_type_arg" }));
 
     // ---- bool ----
@@ -556,7 +555,7 @@ std::vector<method_row> build_method_rows() {
             + thirteen_parameters + ")",
         thirteen_type_names, thirteen_types, thirteen_names,
         "hwshqtb::metaobject::any_t", meta_type_t::from_type<any_t>()));
-    rows.push_back(constructor_row("method_test_object(" + thirteen_parameters + ")",
+    rows.push_back(constructor_row("method_test_object_t(" + thirteen_parameters + ")",
         thirteen_type_names, thirteen_types, thirteen_names));
 
     // ---- unnamed parameters ----
@@ -569,7 +568,7 @@ std::vector<method_row> build_method_rows() {
     rows.push_back(slot_row("void_slot_no_parameter_names(bool,int)",
         { "bool", "int" }, { meta_type_t::from_type<bool>(), meta_type_t::from_type<int>() },
         { "", "" }));
-    rows.push_back(constructor_row("method_test_object(bool,int)",
+    rows.push_back(constructor_row("method_test_object_t(bool,int)",
         { "bool", "int" }, { meta_type_t::from_type<bool>(), meta_type_t::from_type<int>() },
         { "", "" }));
 
@@ -579,16 +578,16 @@ std::vector<method_row> build_method_rows() {
 // ported from tst_qmetamethod.cpp: method_data() + method()
 //
 // The _data() table is build_method_rows(); the body below walks it exactly as Qt's method() does.
-// Qt's access() assertion is an owner-approved accepted difference (see its site); the null
+// Qt's access() assertion is an accepted difference (see its site); the null
 // typeName() check and the bulk parameter-type accessors have no counterpart here (marked at their
 // sites). Qt's tag() assertion IS ported (the absent-tag answer); the non-empty tag case, which no Qt
 // row exercises, is added after the loop.
 void method() {
-    const meta_object_t& mo = method_test_object::static_meta_object;
-    const method_test_object self;
-    const std::vector<method_row> rows = build_method_rows();
+    const meta_object_t& mo = method_test_object_t::static_meta_object;
+    const method_test_object_t self;
+    const std::vector<method_row_t> rows = build_method_rows();
 
-    for (const method_row& row : rows) {
+    for (const method_row_t& row : rows) {
         // Qt: QCOMPARE(parameterTypes.size(), parameterTypeNames.size()) and the same for
         // parameterNames — the row's three columns agree.
         CHECK(row.param_types.size() == row.param_type_names.size());
@@ -652,7 +651,7 @@ void method() {
         if (row.kind_is_asserted) {
             CHECK(method.method_kind() == row.kind);
         }
-        // ACCEPTED DIFFERENCE (owner-approved; Qt line 603, QCOMPARE(method.methodType(), methodType)
+        // ACCEPTED DIFFERENCE (Qt line 603, QCOMPARE(method.methodType(), methodType)
         // for the eleven rows Qt declares in a `public slots:` block): Qt reports those rows as
         // QMetaMethod::Slot, but this library has no slot kind — a slot is just a method, and any
         // reflected method can be the target of a connection. A Slot marker would be declaration-only
@@ -660,12 +659,12 @@ void method() {
         // of this library avoids; the fixtures are therefore ordinary methods (kind Method) and the
         // port does not assert a Slot kind.
 
-        // ACCEPTED DIFFERENCE (owner-approved; Qt line 604, QCOMPARE(method.access(), access)): this
+        // ACCEPTED DIFFERENCE (Qt line 604, QCOMPARE(method.access(), access)): this
         // port's row table does not carry Qt's access column, so the Qt assertion is not made here.
         // The library DOES record a declaration-derived access specifier now (meta_method_t::access(),
         // filled at build time from std::meta::is_private / is_protected / is_public), but it is a
         // hint only — everything in the table is callable whatever the specifier — and porting this
-        // assertion would mean adding the Qt column to every row here — a known follow-up.
+        // assertion would mean adding the Qt column to every row here.
 
         // Qt: QCOMPARE(method.tag(), "") — none of the 42 rows carries a tag annotation. Qt's tag()
         // is a bare string (empty when absent); here the query is keyed by the annotation's type name
@@ -733,7 +732,7 @@ void invalid_method() {
     CHECK(!method.is_valid());
 
     // Qt uses the test class's own staticMetaObject; any meta-object serves the out-of-range queries.
-    const meta_object_t& mo = method_test_object::static_meta_object;
+    const meta_object_t& mo = method_test_object_t::static_meta_object;
     const meta_method_t method2 = mo.method(mo.method_count());
     CHECK(!method2.is_valid());
 
@@ -748,7 +747,7 @@ void invalid_method() {
 
 // ported from tst_qmetamethod.cpp: comparisonOperators()
 void comparison_operators() {
-    const meta_object_t& mo = method_test_object::static_meta_object;
+    const meta_object_t& mo = method_test_object_t::static_meta_object;
 
     // Methods compare inside the METHOD space.
     for (std::size_t i = 0; i < mo.method_count(); ++i) {
@@ -794,13 +793,13 @@ void comparison_operators() {
 // generalisation deliberately changes — a slot now resolves to its valid, non-signal handle — so
 // invalidity is asserted where it still holds: a null pointer, and a member with no method_infos entry.
 void from_signal() {
-    const meta_object_t& mo = method_test_object::static_meta_object;
+    const meta_object_t& mo = method_test_object_t::static_meta_object;
 
     // Own signal (Qt: &MethodTestObject::voidSignal): the handle IS the signal-table entry.
     // void() const is shared by void_signal, void_signal_void and void_invokable here, so this case
     // exercises the VALUE comparison: a type-only match would resolve to void_invokable.
     {
-        const meta_method_t method = meta_method_t::from_method(&method_test_object::void_signal);
+        const meta_method_t method = meta_method_t::from_method(&method_test_object_t::void_signal);
         CHECK(method.is_valid());
         CHECK(method.is_signal());
         CHECK(std::string(method.signature()) == "void_signal() const");
@@ -812,27 +811,27 @@ void from_signal() {
     // the DECLARING class, so the lookup happens in object_t's own table and the handle points there;
     // the derived class's signal() view resolves to the same entry.
     {
-        const meta_method_t method = meta_method_t::from_method(&my_test_class::destroyed);
+        const meta_method_t method = meta_method_t::from_method(&my_test_class_t::destroyed);
         CHECK(method.is_valid());
         CHECK(method.is_signal());
         CHECK(std::string(method.name()) == "destroyed");
         CHECK(method.param_count() == 1);
         CHECK(std::string(method.param_type_name(0)) == "hwshqtb::metaobject::object_t*");
-        CHECK(method == my_test_class::static_meta_object.signal(method.signature()));
+        CHECK(method == my_test_class_t::static_meta_object.signal(method.signature()));
     }
 
     // The generalisation: an ordinary non-static member function (plain shape) and a const member
     // resolve to their handles. Qt's fromSignal() answers invalid for a non-signal; that single
     // asserted fact is what the generalisation changes.
     {
-        const meta_method_t plain = meta_method_t::from_method(&method_test_object::void_slot);
+        const meta_method_t plain = meta_method_t::from_method(&method_test_object_t::void_slot);
         CHECK(plain.is_valid());
         CHECK(!plain.is_signal());
         CHECK(std::string(plain.signature()) == "void_slot()");
         CHECK(plain == mo.method(plain.signature()));
     }
     {
-        const meta_method_t const_member = meta_method_t::from_method(&method_test_object::void_invokable);
+        const meta_method_t const_member = meta_method_t::from_method(&method_test_object_t::void_invokable);
         CHECK(const_member.is_valid());
         CHECK(!const_member.is_signal());
         CHECK(const_member == mo.method(const_member.signature()));
@@ -842,8 +841,8 @@ void from_signal() {
     // function type (void() const, different names). A type-only match resolved both to the first
     // declaration; each must now resolve to itself.
     {
-        const meta_method_t a = meta_method_t::from_method(&my_test_class::same_shape_a);
-        const meta_method_t b = meta_method_t::from_method(&my_test_class::same_shape_b);
+        const meta_method_t a = meta_method_t::from_method(&my_test_class_t::same_shape_a);
+        const meta_method_t b = meta_method_t::from_method(&my_test_class_t::same_shape_b);
         CHECK(a.is_valid());
         CHECK(b.is_valid());
         CHECK(std::string(a.name()) == "same_shape_a");
@@ -861,13 +860,13 @@ void from_signal_of_null_signal_is_invalid() {
     // Qt: QMetaMethod::fromSignal(a null pointer-to-signal) is invalid. A typed null keeps the type
     // (and therefore the declaring class) known; from_method() checks the value first, so no
     // signature is ever looked up.
-    void (method_test_object::*null_signal)(int) const = nullptr;
+    void (method_test_object_t::*null_signal)(int) const = nullptr;
     CHECK(!meta_method_t::from_method(null_signal).is_valid());
 }
 
 // ported from tst_qmetamethod.cpp: gadget()
 void gadget() {
-    const meta_object_t& mo = my_gadget::static_meta_object;
+    const meta_object_t& mo = my_gadget_t::static_meta_object;
 
     // User text goes through normalized_signature(), exactly as the API contract says: the table key
     // is the identity spelling, and the alias spelling above is what a caller writes.
@@ -884,7 +883,7 @@ void gadget() {
 
     test_equality_operators(set_value_method, get_value_method, false);
     {
-        my_gadget gadget;
+        my_gadget_t gadget;
         std::string string;
 
         CHECK(get_value_method.invoke(gadget, string));
@@ -906,15 +905,15 @@ void gadget() {
         // entry point takes the object as a value OR a pointer, and a null pointer is its "there is no
         // object" answer. It answers an invalid any_t (is_valid() == false), no thunk runs, and the
         // caller's return slot stays declared only.
-        my_gadget* gadget = nullptr;
+        my_gadget_t* gadget = nullptr;
 
-        const int calls_before = my_gadget::calls;
+        const int calls_before = my_gadget_t::calls;
         const any_t set_args[] = { any_t(std::string("hi")) };
         CHECK(!set_value_method.invoke(gadget, set_args).is_valid());
         any_t get_ret(meta_type_t::from_type<std::string>());
         CHECK(!get_value_method.invoke(gadget, get_ret, std::span<const any_t>{}));
 
-        CHECK(my_gadget::calls == calls_before);   // neither thunk ran
+        CHECK(my_gadget_t::calls == calls_before);   // neither thunk ran
         CHECK(!get_ret.is_initialized());          // nothing was constructed into the return slot
     }
 }
@@ -923,7 +922,7 @@ void gadget() {
 //
 // Qt: QCOMPARE(QTypeRevision::fromEncodedVersion(mm.revision()),
 //              QTypeRevision::fromMinorVersion(42)) for a method declared Q_REVISION(42).
-// The declaration is the [[= make_tag(revision_t{42, 0})]] annotation on my_test_class::do_stuff (42 is
+// The declaration is the [[= make_tag(revision_t{42, 0})]] annotation on my_test_class_t::do_stuff (42 is
 // the MINOR revision, which is exactly QTypeRevision::fromMinorVersion(42)); the query is tag() keyed
 // by the carried value's normalised type name, and the stored pointer is the staticised revision
 // object, so it is read back with a single indirection (unlike make_str_tag's double one). Qt's
@@ -933,9 +932,9 @@ void gadget() {
 // hwshqtb::metaobject::revision_t is imported by `using namespace`, and a test function called revision
 // would both hide that type inside its own body and make `revision` ambiguous at the call site.
 void revision_tag() {
-    const meta_object_t& mo = my_test_class::static_meta_object;
+    const meta_object_t& mo = my_test_class_t::static_meta_object;
 
-    const std::string normalized = mo.normalized_signature("do_stuff(int, float, my_gadget)");
+    const std::string normalized = mo.normalized_signature("do_stuff(int, float, my_gadget_t)");
     const index_t index = mo.index_of_method(normalized);
     const meta_method_t mm = mo.method(index);
     CHECK(mm.is_valid());
@@ -946,7 +945,7 @@ void revision_tag() {
     // has no counterpart); revision_t{42, 0} is QTypeRevision::fromMinorVersion(42).
     CHECK(raw != nullptr && same_revision(*static_cast<const revision_t*>(raw), revision_t{42, 0}));
 
-    // The un-annotated method (my_test_class's own signal): a miss, i.e. nullptr.
+    // The un-annotated method (my_test_class_t's own signal): a miss, i.e. nullptr.
     const meta_method_t unannotated = mo.method(mo.index_of_method("my_signal() const"));
     CHECK(unannotated.is_valid());
     CHECK(unannotated.tag("hwshqtb::metaobject::revision_t") == nullptr);
@@ -954,8 +953,8 @@ void revision_tag() {
 
 // ported from tst_qmetamethod.cpp: returnMetaType()
 void return_meta_type() {
-    const meta_object_t& mo = my_test_class::static_meta_object;
-    const my_test_class self;
+    const meta_object_t& mo = my_test_class_t::static_meta_object;
+    const my_test_class_t self;
 
     // Qt: QCOMPARE(QMetaMethod::fromSignal(&MyTestClass::mySignal).returnMetaType(),
     //              QMetaType::fromType<QObject*>()) — the pointer bridge is from_method() here.
@@ -963,7 +962,7 @@ void return_meta_type() {
     // has an on-demand interface), so the table carries the return type's interface: the assertion
     // reduces to the canonical spelling, plus "the handle and the name lookup are the same entry".
     {
-        const meta_method_t mm = meta_method_t::from_method(&my_test_class::my_signal);
+        const meta_method_t mm = meta_method_t::from_method(&my_test_class_t::my_signal);
         CHECK(mm.is_valid());
         CHECK(mm.is_signal());
         CHECK(std::string(mm.return_type_name()) == "hwshqtb::metaobject::object_t*");
@@ -971,12 +970,12 @@ void return_meta_type() {
     }
 
     {
-        const std::string normalized = mo.normalized_signature("do_stuff(int, float, my_gadget)");
+        const std::string normalized = mo.normalized_signature("do_stuff(int, float, my_gadget_t)");
         // Qt: mo.indexOfSlot(normalized) — there is no slot view; a slot is an ordinary method here.
         const index_t index = mo.index_of_method(normalized);
         const meta_method_t mm = mo.method(index);
         CHECK(mm.is_valid());
-        CHECK(mm.return_type() == meta_type_t::from_type<my_gadget>());
+        CHECK(mm.return_type() == meta_type_t::from_type<my_gadget_t>());
     }
     {
         // Access of parent class meta methods works, too.
@@ -990,9 +989,9 @@ void return_meta_type() {
 
 // ported from tst_qmetamethod.cpp: parameterMetaType()
 void parameter_meta_type() {
-    const meta_object_t& mo = my_test_class::static_meta_object;
-    const my_test_class self;
-    const std::string normalized = mo.normalized_signature("do_stuff(int, float, my_gadget)");
+    const meta_object_t& mo = my_test_class_t::static_meta_object;
+    const my_test_class_t self;
+    const std::string normalized = mo.normalized_signature("do_stuff(int, float, my_gadget_t)");
     const index_t index = mo.index_of_method(normalized);
     const meta_method_t mm = mo.method(index);
 
@@ -1003,13 +1002,13 @@ void parameter_meta_type() {
 
     CHECK(mm.param_type(0) == meta_type_t::from_type<int>());
     CHECK(mm.param_type(1) == meta_type_t::from_type<float>());
-    CHECK(mm.param_type(2) == meta_type_t::from_type<my_gadget>());
+    CHECK(mm.param_type(2) == meta_type_t::from_type<my_gadget_t>());
 }
 
 // ported from tst_qmetamethod.cpp: parameterTypeName()
 void parameter_type_name() {
-    const meta_object_t& mo = my_test_class::static_meta_object;
-    const std::string normalized = mo.normalized_signature("do_stuff(int, float, my_gadget)");
+    const meta_object_t& mo = my_test_class_t::static_meta_object;
+    const std::string normalized = mo.normalized_signature("do_stuff(int, float, my_gadget_t)");
     const index_t index = mo.index_of_method(normalized);
     const meta_method_t mm = mo.method(index);
 
@@ -1019,12 +1018,12 @@ void parameter_type_name() {
 
     CHECK(std::string(mm.param_type_name(0)) == "int");
     CHECK(std::string(mm.param_type_name(1)) == "float");
-    CHECK(std::string(mm.param_type_name(2)) == "my_gadget");
+    CHECK(std::string(mm.param_type_name(2)) == "my_gadget_t");
 }
 
 // ported from tst_qmetamethod.cpp: isConst()
 void is_const() {
-    const meta_object_t& mo = method_test_object::static_meta_object;
+    const meta_object_t& mo = method_test_object_t::static_meta_object;
     {
         const std::string normalized = mo.normalized_signature("qreal_invokable()");
         const index_t index = mo.index_of_method(normalized);
@@ -1045,19 +1044,19 @@ void is_const() {
 
 // ported from tst_qmetamethod.cpp: methodIndexes_data() + methodIndexes()
 void method_indexes() {
-    struct index_row {
+    struct index_row_t {
         const char* signature;
         bool is_constructor;
     };
-    const index_row rows[] = {
-        { "method_test_object()", true },                          // Qt: constructor1
-        { "method_test_object(custom_unregistered_type)", true },  // Qt: constructor5
+    const index_row_t rows[] = {
+        { "method_test_object_t()", true },                          // Qt: constructor1
+        { "method_test_object_t(custom_unregistered_type_t)", true },  // Qt: constructor5
         { "void_invokable() const", false },                             // Qt: method0
         { "bool_invokable()", false },                             // Qt: method6
     };
 
-    const meta_object_t& mo = method_test_object::static_meta_object;
-    for (const index_row& row : rows) {
+    const meta_object_t& mo = method_test_object_t::static_meta_object;
+    for (const index_row_t& row : rows) {
         if (row.is_constructor) {
             const index_t index = mo.index_of_constructor(row.signature);
             CHECK(index != index_npos);

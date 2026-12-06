@@ -19,18 +19,18 @@
 /// @brief The observable behaviour that lets the host prove it reached the plugin's own code.
 ///
 /// init_count() is the identity probe: it reads a counter that lives inside the plugin DLL and
-/// counts how many demo_plugin_object instances the plugin has constructed. A host-side copy of the
+/// counts how many demo_plugin_object_t instances the plugin has constructed. A host-side copy of the
 /// interface (or a stubbed implementation) cannot produce that number.
 ///
 /// The IID is bound on the type itself with make_interface, so the plugin and the host read it from
 /// this one definition: an interface type carries the annotation on its own definition, and a class
 /// implements it by inheriting it publicly (the plugin's object does exactly that — there is no
 /// INTERFACES list to keep in sync).
-struct [[= hwshqtb::metaobject::make_interface("com.example.IGreeter/1.0")]] IGreeter {
+struct [[= hwshqtb::metaobject::make_interface("com.example.IGreeter/1.0")]] igreeter_t {
     /// @brief Plugin-specific magic number: "M16P" in ASCII.
     static constexpr int magic_number = 0x4D313650;
 
-    virtual ~IGreeter() = default;
+    virtual ~igreeter_t() = default;
 
     /// @brief Return magic_number.
     virtual int magic() const = 0;
@@ -92,7 +92,7 @@ struct demo_payload_t {
 };
 
 /// @brief The IID the host passes to meta_object_t::cast(object, iid); it must match the
-///        make_interface annotation on IGreeter (cast<IGreeter>(object) reads that annotation
+///        make_interface annotation on igreeter_t (cast<igreeter_t>(object) reads that annotation
 ///        directly, so the two never drift).
 inline constexpr const char* demo_plugin_iid = "com.example.IGreeter/1.0";
 

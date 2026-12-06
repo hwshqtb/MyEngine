@@ -99,7 +99,7 @@ target_sources(gui
 # Every visual element is an item_t: geometry, size hints, painting, hit testing, interaction and
 # keyboard focus. widget_t is an item with item children, properties, signals and a layout (layout_t,
 # box/grid arrange them); im_host_t is a leaf item whose content the frame handler enumerates by code.
-# widget_window_t is the retained host that paints the tree and routes the window's input into it.
+# widget_world_t is the retained host that paints the tree and routes the window's input into it.
 # The target follows the same two flavours as metaobject/gui and links gui (which links metaobject and
 # SDL3), so a shared build has exactly one copy of each layer.
 #

@@ -83,26 +83,32 @@ namespace hwshqtb::metaobject {
     }
 
     event_type_enum event_t::register_event_type(int hint) noexcept {
-        static std::atomic<std::uint16_t> next{ static_cast<std::uint16_t>(event_type_enum::USER) };
-        constexpr int lo = static_cast<int>(event_type_enum::USER);
-        constexpr int hi = static_cast<int>(event_type_enum::MAX_USER);
+        // Auto-allocation walks the user range upwards. The counter is 32-bit and saturates one past
+        // MAX_USER: an exhausted range keeps answering NONE instead of wrapping back into the core ids.
+        static std::atomic<std::uint32_t> next{ static_cast<std::uint32_t>(event_type_enum::USER) };
+        constexpr std::uint32_t lo = static_cast<std::uint32_t>(event_type_enum::USER);
+        constexpr std::uint32_t hi = static_cast<std::uint32_t>(event_type_enum::MAX_USER);
 
-        if (hint >= lo && hint <= hi) {
+        if (hint >= static_cast<int>(lo) && hint <= static_cast<int>(hi)) {
             // Adopt the suggested id and push the auto counter past it (duplicate hints are not
-            // detected).
-            const std::uint16_t target = static_cast<std::uint16_t>(hint + 1);
-            std::uint16_t current = next.load(std::memory_order_relaxed);
+            // detected: one id may be handed out more than once).
+            const std::uint32_t target = static_cast<std::uint32_t>(hint) + 1;
+            std::uint32_t current = next.load(std::memory_order_relaxed);
             while (current < target
                 && !next.compare_exchange_weak(current, target, std::memory_order_relaxed)) {
             }
             return static_cast<event_type_enum>(hint);
         }
 
-        const std::uint16_t value = next.fetch_add(1, std::memory_order_relaxed);
-        if (value > static_cast<std::uint16_t>(hi)) {
-            return event_type_enum::NONE;
+        std::uint32_t value = next.load(std::memory_order_relaxed);
+        for (;;) {
+            if (value > hi) {
+                return event_type_enum::NONE; // every user id is taken; stays exhausted
+            }
+            if (next.compare_exchange_weak(value, value + 1, std::memory_order_relaxed)) {
+                return static_cast<event_type_enum>(value);
+            }
         }
-        return static_cast<event_type_enum>(value);
     }
 
     event_t* event_t::clone() const {
@@ -112,6 +118,28 @@ namespace hwshqtb::metaobject {
     bool event_t::merge_with(const event_t& newer) {
         (void)newer;
         return true;
+    }
+
+    // ---- quit_event_t ----
+
+    quit_event_t::quit_event_t() noexcept:
+        event_t(event_type_enum::QUIT) { }
+
+    quit_event_t::~quit_event_t() = default;
+
+    quit_event_t* quit_event_t::clone() const {
+        return new quit_event_t(*this);
+    }
+
+    // ---- update_request_event_t ----
+
+    update_request_event_t::update_request_event_t() noexcept:
+        event_t(event_type_enum::UPDATE_REQUEST) { }
+
+    update_request_event_t::~update_request_event_t() = default;
+
+    update_request_event_t* update_request_event_t::clone() const {
+        return new update_request_event_t(*this);
     }
 
     // ---- timer_event_t ----
@@ -138,10 +166,10 @@ namespace hwshqtb::metaobject {
 
     // ---- child_event_t ----
 
-    child_event_t::child_event_t(event_type_enum type, object_t* child) noexcept
-        :
-        event_t(type),
-        _child(child) { }
+    child_event_t::child_event_t(child_state_enum state, object_t* child) noexcept:
+        event_t(event_type_enum::CHILD_EVENT),
+        _child(child),
+        _state(state) { }
 
     child_event_t::~child_event_t() = default;
 
@@ -162,16 +190,8 @@ namespace hwshqtb::metaobject {
         return _child;
     }
 
-    bool child_event_t::added() const noexcept {
-        return type() == event_type_enum::CHILD_ADDED;
-    }
-
-    bool child_event_t::polished() const noexcept {
-        return type() == event_type_enum::CHILD_POLISHED;
-    }
-
-    bool child_event_t::removed() const noexcept {
-        return type() == event_type_enum::CHILD_REMOVED;
+    child_event_t::child_state_enum child_event_t::state() const noexcept {
+        return _state;
     }
 
     // ---- deferred_delete_event_t ----
@@ -253,7 +273,7 @@ namespace hwshqtb::metaobject {
     meta_call_event_t::~meta_call_event_t() {
         // The destructor releases a still-waiting BlockingQueued poster, so every way an event can
         // die unexecuted releases it:
-        //   - the receiver's teardown purge: ~object_t -> event_dispatcher::remove_object();
+        //   - the receiver's teardown purge: ~object_t -> event_dispatcher_t::remove_object();
         //   - a remove_posted_events() cleanup;
         //   - a delete after a failed or excluded dispatch.
         // After a normal delivery dispatch_one() already called notify_done(), so the sync is

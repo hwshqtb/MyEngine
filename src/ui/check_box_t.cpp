@@ -5,6 +5,7 @@
 
 #include <algorithm>
 
+#include "detail/control_press_t.h"
 #include "hwshqtb/gui/font_t.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/metaobject/register_object.h"
@@ -40,15 +41,11 @@ namespace hwshqtb::ui {
         }
         _checked = checked;
         update(); // the indicator is drawn content: the frame has to repaint it
-        toggled(checked); // state notification: the User event stays the user's own action
+        checked_changed(_checked); // state notification: the state change is the whole announcement
     }
 
-    bool check_box_t::is_checked() const {
+    bool check_box_t::checked() const {
         return _checked;
-    }
-
-    bool check_box_t::toggled() const {
-        return _toggled;
     }
 
     ::hwshqtb::gui::extent_t check_box_t::size_hint() const {
@@ -69,66 +66,44 @@ namespace hwshqtb::ui {
         return size_hint();
     }
 
-    bool check_box_t::interact(const ::hwshqtb::gui::interaction_t& in) {
-        const bool was_toggled = _toggled;
-        const bool was_hovered = _hovered;
-        const bool was_pressed = _pressed;
-        const bool was_checked = _checked;
-        // toggled is a PER-FRAME result: it is cleared by the next frame that drives the control.
-        _toggled = false;
-        _hovered = in.hovered;
+    void check_box_t::device_event(::hwshqtb::gui::device_event_t* event) {
+        const ::hwshqtb::gui::pointer_t& pointer = event->pointer();
+        const detail::control_press_t press = detail::track_control_press(
+            enabled(), rect().contains(pointer.position), pointer.pressed, pointer.released,
+            _hovered, _down);
+        if (press.activated) {
+            set_checked(!_checked);
+        }
+        if (press.repaint) {
+            update(); // hover/press feedback lives in the pixels: repaint this control
+        }
+        if (press.consumed) {
+            event->accept();
+        }
+    }
 
-        if (!is_enabled()) {
-            _pressed = false;
-            if (was_toggled) {
-                toggled_changed(false);
-            }
-            if (_hovered != was_hovered || _pressed != was_pressed) {
-                update(); // the appearance changed: record what has to be repainted
-            }
-            return false;
+    void check_box_t::input_event(::hwshqtb::gui::input_event_t* event) {
+        const ::hwshqtb::gui::input_t& in = event->input();
+
+        if (!enabled()) {
+            return;
         }
 
         bool consumed = false;
         if (in.key != 0) {
-            // A keyboard step: its mouse fields are only context. Space is the one key this control
-            // owns while it holds the focus, and both of its edges are consumed.
-            if (has_focus() && in.key == space_key) {
+            // Space is the one key this control owns while it holds the focus; both of its edges are
+            // consumed.
+            if (focused() && in.key == ::hwshqtb::gui::interaction_t::space_key) {
                 consumed = true;
                 if (in.key_pressed) {
-                    _checked = !_checked;
-                    _toggled = true;
-                    toggled(_checked);
-                }
-            }
-        }
-        else {
-            if (in.mouse_pressed && in.hovered) {
-                _pressed = true;
-                consumed = true;
-            }
-            if (_pressed) {
-                consumed = true; // keep the capture while held
-            }
-            if (in.mouse_released && _pressed) {
-                const bool inside = in.hovered;
-                _pressed = false;
-                consumed = true;
-                if (inside) {
-                    _checked = !_checked;
-                    _toggled = true;
-                    toggled(_checked);
+                    set_checked(!_checked);
                 }
             }
         }
 
-        if (_hovered != was_hovered || _pressed != was_pressed || _checked != was_checked) {
-            update(); // hover/press/check feedback lives in the pixels: repaint this control
+        if (consumed) {
+            event->accept();
         }
-        if (_toggled != was_toggled) {
-            toggled_changed(_toggled);
-        }
-        return consumed;
     }
 
     void check_box_t::paint_event(paint_event_t* event) {
@@ -142,10 +117,10 @@ namespace hwshqtb::ui {
                                                 indicator_size, indicator_size };
 
         control_state_t state;
-        state.enabled = is_enabled();
-        state.hovered = is_hovered();
-        state.pressed = is_pressed(::hwshqtb::gui::mouse_button_enum::LEFT);
-        state.focused = has_focus();
+        state.enabled = enabled();
+        state.hovered = hovered();
+        state.pressed = _down;
+        state.focused = focused();
         state.checked = _checked;
         style.draw_control(control_element_enum::CHECK_INDICATOR, painter, indicator, state);
 

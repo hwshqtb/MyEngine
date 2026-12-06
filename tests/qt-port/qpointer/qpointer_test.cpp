@@ -1,4 +1,4 @@
-// Qt 6.8.3 port: tst_qpointer
+// Qt 6.8.3 port: tst_qpointer_t
 // (qtbase/tests/auto/corelib/kernel/qpointer/tst_qpointer.cpp).
 //
 // QPointer is ported as hwshqtb::metaobject::object_pointer_t, QObject as object_t. The guard does not
@@ -90,9 +90,9 @@ struct file_t : device_t { };
 
 // tst_QPointer's own class (Qt: `class tst_QPointer : public QObject`). The ported functions only
 // need its identity and me().
-struct tst_qpointer : object_t {
-    tst_qpointer* me() const {
-        return const_cast<tst_qpointer*>(this);
+struct tst_qpointer_t : object_t {
+    tst_qpointer_t* me() const {
+        return const_cast<tst_qpointer_t*>(this);
     }
 };
 
@@ -219,18 +219,18 @@ void test_equality_operators(left_t lhs, right_t rhs, bool expected_equal) {
 
 // ChildObject in the Qt test: guards its parent and checks the guard from its destructor, i.e. while
 // the parent's destructor is deleting its children.
-struct child_object : object_t {
+struct child_object_t : object_t {
     object_pointer_t<object_t> guarded_pointer;
 
-    explicit child_object(object_t* parent):
+    explicit child_object_t(object_t* parent):
         guarded_pointer(parent) {
         set_parent(parent);
     }
 
-    ~child_object() override;
+    ~child_object_t() override;
 };
 
-child_object::~child_object() {
+child_object_t::~child_object_t() {
     // Qt: QCOMPARE(static_cast<QObject *>(guardedPointer), static_cast<QObject *>(0));
     // The parent's ~object_t has already marked the watch dead before deleting its children, so the
     // guard is null here.
@@ -239,53 +239,53 @@ child_object::~child_object() {
     CHECK(dynamic_cast<object_t*>(guarded_pointer.data()) == nullptr);
 }
 
-class derived_child;
+class derived_child_t;
 
 // DerivedParent / DerivedChild in the Qt test: here the parent's own destructor deletes the child,
 // so the child's destructor runs *before* ~object_t of the parent has marked the watch dead — the
 // guard must still point at the parent.
-class derived_parent : public object_t {
-    derived_child* child_ = nullptr;
+class derived_parent_t : public object_t {
+    derived_child_t* child_ = nullptr;
 
 public:
-    derived_parent();
-    ~derived_parent() override;
+    derived_parent_t();
+    ~derived_parent_t() override;
 };
 
-class derived_child : public object_t {
-    derived_parent* parent_pointer_ = nullptr;
-    object_pointer_t<derived_parent> guarded_parent_pointer_;
+class derived_child_t : public object_t {
+    derived_parent_t* parent_pointer_ = nullptr;
+    object_pointer_t<derived_parent_t> guarded_parent_pointer_;
 
 public:
-    explicit derived_child(derived_parent* parent):
+    explicit derived_child_t(derived_parent_t* parent):
         parent_pointer_(parent),
         guarded_parent_pointer_(parent) {
         set_parent(parent);
     }
 
-    ~derived_child() override;
+    ~derived_child_t() override;
 };
 
-derived_parent::derived_parent() {
-    child_ = new derived_child(this);
+derived_parent_t::derived_parent_t() {
+    child_ = new derived_child_t(this);
 }
 
-derived_parent::~derived_parent() {
+derived_parent_t::~derived_parent_t() {
     delete child_;
 }
 
-derived_child::~derived_child() {
+derived_child_t::~derived_child_t() {
     // Qt: QCOMPARE(static_cast<DerivedParent *>(guardedParentPointer), parentPointer);
     CHECK(guarded_parent_pointer_ == parent_pointer_);
     // Qt: QCOMPARE(qobject_cast<DerivedParent *>(guardedParentPointer), parentPointer);
-    CHECK(dynamic_cast<derived_parent*>(guarded_parent_pointer_.data()) == parent_pointer_);
+    CHECK(dynamic_cast<derived_parent_t*>(guarded_parent_pointer_.data()) == parent_pointer_);
 }
 
 // ported from tst_qpointer.cpp: constructors()
 void constructors() {
     struct derived_t : object_t { };
     derived_t derived;
-    tst_qpointer self;
+    tst_qpointer_t self;
 
     object_pointer_t<object_t> p1;
     object_pointer_t<object_t> p2(&self);
@@ -405,7 +405,7 @@ void destructor() {
 
 // ported from tst_qpointer.cpp: assignment_operators()
 void assignment_operators() {
-    tst_qpointer self;
+    tst_qpointer_t self;
     object_pointer_t<object_t> p1;
     object_pointer_t<object_t> p2;
 
@@ -455,7 +455,7 @@ void compare_compiles() {
 
 // ported from tst_qpointer.cpp: equality_operators()
 void equality_operators() {
-    tst_qpointer self;
+    tst_qpointer_t self;
     object_pointer_t<object_t> p1;
     object_pointer_t<object_t> p2;
 
@@ -507,7 +507,7 @@ void swap() {
 
 // ported from tst_qpointer.cpp: isNull()
 void is_null() {
-    tst_qpointer self;
+    tst_qpointer_t self;
     object_pointer_t<object_t> p1;
     // QVERIFY(p1.isNull()): object_pointer_t has no isNull(); operator bool is documented as the
     // "target still alive" predicate, so its negation is the same test.
@@ -520,9 +520,9 @@ void is_null() {
 
 // ported from tst_qpointer.cpp: dereference_operators()
 void dereference_operators() {
-    tst_qpointer self;
-    object_pointer_t<tst_qpointer> p1 = &self;
-    object_pointer_t<tst_qpointer> p2;
+    tst_qpointer_t self;
+    object_pointer_t<tst_qpointer_t> p1 = &self;
+    object_pointer_t<tst_qpointer_t> p2;
 
     // operator->() -- only makes sense if not null.
     object_t* object = p1->me();
@@ -560,7 +560,7 @@ void disconnect() {
 void cast_during_destruction() {
     {
         object_t* parent_object = new object_t;
-        (void)new child_object(parent_object);
+        (void)new child_object_t(parent_object);
         delete parent_object;
     }
 
@@ -570,7 +570,7 @@ void cast_during_destruction() {
     // property.
 
     {
-        delete new derived_parent;
+        delete new derived_parent_t;
     }
 }
 
@@ -599,7 +599,7 @@ void qvariant_cast() {
         CHECK(other->object_name() == "A test name");
     }
     {
-        object_pointer_t<tst_qpointer> other = pointer_from_any<tst_qpointer>(v); // Qt: QThread
+        object_pointer_t<tst_qpointer_t> other = pointer_from_any<tst_qpointer_t>(v); // Qt: QThread
         CHECK(!other);
     }
     {
@@ -660,7 +660,7 @@ void const_qpointer() {
     // Check that const object_pointer_ts work. It's a bit weird to mark a pointer const if its value
     // can change, but the shallow-const principle in C/C++ allows this, and people use it, so
     // document it with a test.
-    tst_qpointer self;
+    tst_qpointer_t self;
     object_t* o = new object_t;
     o->set_parent(&self); // Qt: QObject *o = new QObject(this);
     const object_pointer_t<object_t> p = o;

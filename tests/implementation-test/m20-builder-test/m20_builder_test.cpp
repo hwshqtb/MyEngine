@@ -464,8 +464,8 @@ int main() {
         CHECK(built->method(0).name() == "valueChanged");
     }
 
-    // build() does NOT register the class: registration is the caller's job, exactly as it was for
-    // the old builder. A built table must not appear in registered_type_names().
+    // build() does NOT register the class: registration is the caller's job.
+    // A built table must not appear in registered_type_names().
     {
         std::printf("-- (6) no implicit class-registry registration --\n");
         const std::vector<std::string> names = object_t::registered_type_names();

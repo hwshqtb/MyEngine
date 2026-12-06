@@ -2,8 +2,8 @@
 //
 // What this pins:
 //  1. the built-in face answers metrics and glyph masks, and refuses a code point it has no glyph for;
-//  2. UTF-8 is decoded once, as CODE POINTS: "中" is ONE glyph and ONE advance, not three - the bug this
-//     round fixes (the layout used to treat every byte as a character);
+//  2. UTF-8 is decoded once, as CODE POINTS: "中" is ONE glyph and ONE advance, not three (a per-byte
+//     layout treats each byte as a character);
 //  3. the extent of a string follows its code points, malformed bytes included;
 //  4. the database resolves any description to an engine and never answers null (a missing family falls
 //     back to the built-in face, so text cannot vanish);
@@ -153,7 +153,8 @@ int main() {
         const font_metrics_t metrics{};
         const int advance = metrics.advance(cjk_codepoint);
         CHECK(advance == 6);
-        // "中" is three bytes but one code point: the extent used to be 18 because each byte drew a box.
+        // "中" is three bytes but one code point: its extent is ONE advance, not 18 (a per-byte layout
+        // draws a box per byte).
         CHECK(metrics.text_extent(cjk_text).width() == advance);
         CHECK(metrics.text_extent(cjk_text).height() == metrics.line_height());
 
@@ -281,7 +282,7 @@ int main() {
     }
 
     // ---- (7) end to end through the REAL painter: a system face paints 中文 onto pixels -------------
-    // This is the round's hard requirement: not "the engine answers", but "draw_text() puts ink on the
+    // What matters is not "the engine answers", but "draw_text() puts ink on the
     // device". The frame is a plain image_t, so the path is painter_t -> paint_engine_t::draw_glyphs ->
     // SDL renderer, exactly what a window uses.
     if (system_family != builtin) {

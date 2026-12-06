@@ -27,8 +27,8 @@ namespace hwshqtb::ui {
 
     namespace {
         // ---- palette -------------------------------------------------------------------------
-        // The button colours are the ones push_button_t painted before the style existed, so moving
-        // the button onto the style changed no pixel.
+        // The button palette: the idle, hovered, pressed and disabled fills and the idle/pressed
+        // borders.
         /// @brief The fill of an idle button.
         constexpr ::hwshqtb::gui::color_t button_background_color{ 58, 74, 92 };
         /// @brief The fill of a button the pointer is inside.
@@ -211,8 +211,8 @@ namespace hwshqtb::ui {
         /// @param rect The text rectangle.
         /// @param text The text; empty draws nothing.
         /// @param color The text colour.
-        /// @note The baseline formula is load-bearing: push_button_t's label must land on exactly the
-        ///       pixel rows it did before the style existed.
+        /// @note The baseline formula is load-bearing: the glyph cell must stay inside the control's
+        ///       rectangle for every face the database resolves.
         void draw_centered_text(::hwshqtb::gui::painter_t& painter, ::hwshqtb::gui::rect_t rect,
                                 std::string_view text, ::hwshqtb::gui::color_t color) {
             if (text.empty()) {
@@ -223,9 +223,8 @@ namespace hwshqtb::ui {
             // Centre the LINE BOX vertically: its top edge plus ascent() is the baseline origin.
             // @note The box height is the resolved engine's ascent + descent, NOT font_t::glyph_height():
             //       that constant describes the built-in 5x7 face, and using it for a system face (whose
-            //       line box is e.g. 24 px) pushed the baseline too low and clipped the glyph bottoms
-            //       against the widget. For the built-in face the two values are equal (6 + 1 = 7), so
-            //       every existing pixel stays where it was.
+            //       line box is e.g. 24 px) puts the baseline too low and clips the glyph bottoms against
+            //       the widget. For the built-in face the two values are equal (6 + 1 = 7).
             const int cell_height = metrics.ascent() + metrics.descent();
             const int cell_top = rect.y() + (rect.height() - cell_height) / 2;
             painter.set_color(color);
@@ -261,16 +260,16 @@ namespace hwshqtb::ui {
         /// Our counterpart of Qt's PM_ButtonMargin / PM_HeaderMargin / PM_TabBarTabVSpace: Qt's model is
         /// "font line height + a style margin", and the margin belongs to the STYLE, not to the font
         /// (QCommonStyle uses 2, 4 and 6 in different places). Ours are larger than Qt's because the
-        /// built-in face is only 8 px tall: a 12 px button (8 + 4) would look cramped, and these values
-        /// are chosen so that the built-in face keeps exactly the heights it always had (8 + 18 = 26).
+        /// built-in face is only 8 px tall: a 12 px button (8 + 4) would look cramped, so the values are
+        /// sized for the built-in face (8 + 18 = 26).
         /// @{
-        /// @brief Extra height of a list/tree/table row band: LINE_HEIGHT = 8 + 18 = 26 (unchanged).
+        /// @brief Extra height of a list/tree/table row band: LINE_HEIGHT = 8 + 18 = 26.
         constexpr int text_line_margin = 18;
-        /// @brief Extra height of a group box title band: TITLE_HEIGHT = 8 + 10 = 18 (unchanged).
+        /// @brief Extra height of a group box title band: TITLE_HEIGHT = 8 + 10 = 18.
         constexpr int title_band_margin = 10;
-        /// @brief Extra height of a tab bar strip: TAB_HEIGHT = 8 + 16 = 24 (unchanged).
+        /// @brief Extra height of a tab bar strip: TAB_HEIGHT = 8 + 16 = 24.
         constexpr int tab_margin = 16;
-        /// @brief Extra height of a button: BUTTON_HEIGHT = 8 + 18 = 26 (unchanged).
+        /// @brief Extra height of a button: BUTTON_HEIGHT = 8 + 18 = 26.
         constexpr int button_margin = 18;
         /// @}
     }

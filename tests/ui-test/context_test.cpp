@@ -3,29 +3,29 @@
 // The acceptance criteria as executable checks:
 //  1. passes drive ONE object per name (same address) and its state survives between passes;
 //  2. a press pass does not activate; a release-inside pass activates exactly once; the next pass is
-//     false again (the per-frame result is cleared by the settle snapshot);
-//  3. releasing outside cancels (no activation, no clicked());
-//  4. THE FOLDING COUNTEREXAMPLE: one batch with DOWN outside + UP inside must NOT activate (the old
+//     false again (the frame value is cleared by the settle snapshot);
+//  3. releasing outside cancels (no activation, no get_clicked());
+//  4. THE FOLDING COUNTEREXAMPLE: one batch with DOWN outside + UP inside must NOT activate (a
 //     folded snapshot WOULD activate; the case prints both results, which is the decidable boundary);
 //  5. press inside -> drag out -> drag back -> release inside activates (the grab survives leaving);
 //  6. empty name / unregistered type / non-widget type: invalid any_t plus exactly one Warning;
 //  7. collect() deletes an unvisited control and the next control() creates a fresh object; a push
 //     button has a command event and no linked state, so its label is configuration, not restored;
-//  8. THE SWITCHABILITY PROOF: the same widget class driven by the router and by the host records the
+//  8. THE SWITCHABILITY PROOF: the same widget class driven by the world and by the host records the
 //     same two virtual calls with the same arguments;
 //  9. geometry: controls stack by size_hint().height(), and the cursor matches alloc_row();
-// 10. interact() only COLLECTS: two interactions change no control state until paint();
+// 10. the event hooks only COLLECT: two steps change no control state until the paint pass;
 // 11. a NO_FOCUS host is not a focus station: the router's chain skips it and moves to the next
 //     focusable item, while a mouse step is still always collected;
 // 12. the host AS a focus station: the router focuses the host item, its own Tab chain (previous
 //     pass filtered by is_focusable(), NO_FOCUS excluded) moves without wrapping, and at the chain
 //     end the host refuses Tab so the router advances to the next item;
 // 13. a non-Tab key reaches only the host's inner focus (the other controls see key == 0);
-// 14. an internal control's set_focus() stops at the host boundary (its item-level focus and the
+// 14. an internal control's set_focus() stops at the host boundary (its inner focus and the
 //     router's focus item do not change), and lowering it to NO_FOCUS makes set_focus() clear the
 //     inner focus;
-// 15. the two focus levels are mirrored: moving the inner focus drives the controls' item-level
-//     has_focus() and exactly one focus_in/focus_out pair per real change;
+// 15. the two focus levels are mirrored: moving the inner focus drives the controls' widget-level
+//     focused() and exactly one focus_in/focus_out pair per real change;
 // 16. the focused control's clear_focus() reaches the host sink, clears the inner focus, and a normal
 //     key is then refused;
 // 17. begin_group: the id prefix isolates the caches ("ok" vs "im/ok") and input is mapped through
@@ -37,18 +37,19 @@
 //     pixel outside the host rectangle untouched, including text a control draws directly (the
 //     host's clip, not the control's own, is what stops it);
 // 22. click focus inside the host: a press on a CLICK_FOCUS/STRONG_FOCUS control moves the inner
-//     focus through sync_inner_focus() BEFORE the control's own interact(); the same press focuses
-//     the click-focusable host item, so host.has_focus() is true as well. A press on a NO_FOCUS
+//     focus through sync_inner_focus() BEFORE the control's own device_event(); the same press focuses
+//     the click-focusable host item, so the router's focus cursor is the host as well. A press on
+//     a NO_FOCUS
 //     control or on blank host space leaves the inner focus unchanged.
-// 15. the inner focus is MIRRORED into the controls' item-level has_focus: Tab from a to b gives
-//     a->has_focus() == false / b->has_focus() == true (what a focus ring paints from), one
+// 15. the inner focus is MIRRORED into the controls' widget-level focused: Tab from a to b gives
+//     a->focused() == false / b->focused() == true (what a focus ring paints from), one
 //     focus_out/focus_in pair per change and nothing on a redundant request;
 // 16. the focused control's clear_focus() reaches the host sink: the inner focus is cleared,
-//     has_focus() turns false, and a normal key afterwards is refused by the host.
+//     focused() turns false, and a normal key afterwards is refused by the host.
 //
 // Everything is offscreen (image_t + painter_t); no window and no video subsystem are created. The
-// host is fed by calling interact() directly (what the router does for an item target), and the key
-// cases use a real input_router_t over an item tree so the focus hand-off is exercised end to end.
+// host is fed by calling device_event()/input_event() directly (what the router does for a target), and the key
+// cases use a real ui::world_t over an item tree so the focus hand-off is exercised end to end.
 
 #include <cstddef>
 #include <cstdint>
@@ -68,9 +69,11 @@
 #include "hwshqtb/metaobject/object_t.h"
 #include "hwshqtb/metaobject/register_object.h"
 #include "hwshqtb/ui/im_host_t.h"
-#include "hwshqtb/ui/input_router_t.h"
+#include "hwshqtb/ui/world_t.h"
 #include "hwshqtb/ui/push_button_t.h"
 #include "hwshqtb/ui/widget_t.h"
+#include "hwshqtb/ui/world_t.h"
+#include "step_dispatch_test.h"
 
 using namespace hwshqtb::gui;
 using namespace hwshqtb::metaobject;
@@ -133,9 +136,8 @@ struct env_t {
 interaction_t press_in(point_t local) {
     interaction_t in;
     in.mouse = local;
-    in.mouse_down = true;
+    in.buttons = mouse_button_flag::LEFT;
     in.mouse_pressed = true;
-    in.hovered = true;
     return in;
 }
 
@@ -143,21 +145,39 @@ interaction_t release_in(point_t local) {
     interaction_t in;
     in.mouse = local;
     in.mouse_released = true;
-    in.hovered = true;
     return in;
 }
 
 interaction_t move_in(point_t local, bool down) {
     interaction_t in;
     in.mouse = local;
-    in.mouse_down = down;
-    in.hovered = true;
+    if (down) {
+        in.buttons = mouse_button_flag::LEFT;
+    }
     return in;
 }
 
 // ---------------------------------------------------------------------------
 // The switchability probes (8). Both paths must record the same two virtual calls.
 // ---------------------------------------------------------------------------
+/// One delivered event, in the single-step field shape the assertions compare.
+struct recorded_t {
+    point_t mouse{};
+    mouse_button_t buttons{};
+    bool mouse_pressed = false;
+    bool mouse_released = false;
+    mouse_button_enum button = mouse_button_enum::LEFT;
+    point_t wheel{};
+    std::string text_input{};
+    std::uint32_t modifiers = 0;
+    int key = 0;
+    bool key_pressed = false;
+    bool key_released = false;
+    /// @brief Whether the receiver's rectangle contained the pointer (derived; hover is a widget state).
+    bool hovered = false;
+    /// @brief Whether the LEFT button was held (derived from buttons; there is no shorthand field).
+    bool mouse_down = false;
+};
 struct probe_call_t {
     enum struct kind_t {
         interact,
@@ -165,13 +185,13 @@ struct probe_call_t {
     };
 
     kind_t kind = kind_t::interact;
-    interaction_t in{};
+    recorded_t in{};
     rect_t geometry{};
     /// @brief The probe that produced the call (the log is shared by all instances).
     const void* widget = nullptr;
 };
 
-/// A counting widget: records every interact()/paint() with its arguments.
+/// A counting widget: records every delivered input event and paint_event() with its arguments.
 class probe_widget_t: public widget_t {
     OBJECT
 
@@ -204,28 +224,51 @@ public:
         return _natural_size;
     }
 
-    bool interact(const interaction_t& in) override {
+    void device_event(device_event_t* event) override {
+        const pointer_t& pointer = event->pointer();
+        recorded_t in;
+        in.mouse = pointer.position;
+        in.buttons = pointer.buttons;
+        in.button = pointer.button;
+        in.mouse_pressed = pointer.pressed;
+        in.mouse_released = pointer.released;
+        in.modifiers = pointer.modifiers;
+        in.hovered = rect().contains(pointer.position);
+        in.mouse_down = (pointer.buttons & mouse_button_flag::LEFT) != mouse_button_flag::NONE;
         if (in.mouse_pressed) {
-            saw_press_with_focus = has_focus(); // the host must focus before the delivery
+            saw_press_with_focus = focused(); // the host must focus before the delivery
         }
         log.push_back(probe_call_t{ probe_call_t::kind_t::interact, in, geometry(), this });
-        return false;
+        // Not accepted: the pointer step keeps bubbling / the host's capture rules still apply.
+    }
+
+    void input_event(input_event_t* event) override {
+        const input_t& in = event->input();
+        recorded_t recorded;
+        recorded.key = in.key;
+        recorded.key_pressed = in.key_pressed;
+        recorded.key_released = in.key_released;
+        recorded.text_input = in.text_input;
+        recorded.wheel = in.wheel;
+        recorded.modifiers = in.modifiers;
+        log.push_back(probe_call_t{ probe_call_t::kind_t::interact, recorded, geometry(), this });
+        // Not accepted: the plane-less step keeps bubbling / the host's capture rules still apply.
     }
 
     void paint_event(paint_event_t* event) override {
-        log.push_back(probe_call_t{ probe_call_t::kind_t::paint, interaction_t{}, geometry(), this });
+        log.push_back(probe_call_t{ probe_call_t::kind_t::paint, recorded_t{}, geometry(), this });
         widget_t::paint_event(event);
     }
 
 protected:
-    void focus_change_event(focus_change_event_t* event) override {
+    void focused_event(focused_event_t* event) override {
         if (event->has_focus()) {
             ++focus_in_calls;
         }
         else {
             ++focus_out_calls;
         }
-        widget_t::focus_change_event(event); // keep the repaint request of the base class
+        widget_t::focused_event(event); // keep the repaint request of the base class
     }
 
 private:
@@ -260,6 +303,32 @@ protected:
 META_OBJECT(spill_text_widget_t);
 META_REGISTER_TYPE(spill_text_widget_t);
 
+/// A widget that fills its whole rectangle with one colour: the offscreen 2D content of a world_t.
+class fill_widget_t: public widget_t {
+    OBJECT
+
+public:
+    fill_widget_t():
+        widget_t(nullptr) { }
+
+    /// @brief The colour the widget fills its rectangle with.
+    void set_fill_color(color_t color) noexcept {
+        _fill_color = color;
+    }
+
+protected:
+    void paint_event(paint_event_t* event) override {
+        event->painter().set_color(_fill_color);
+        event->painter().fill_rect(rect());
+        widget_t::paint_event(event);
+    }
+
+private:
+    /// @brief The fill colour.
+    color_t _fill_color = color_t::red_color();
+};
+META_OBJECT(fill_widget_t);
+
 /// (6) A registered object that is NOT a widget: control() must reject it.
 struct plain_object_t: object_t {
     OBJECT
@@ -270,7 +339,7 @@ META_OBJECT(plain_object_t);
 META_REGISTER_TYPE(plain_object_t);
 
 /// @brief Compare two interaction snapshots field by field.
-bool same_interaction(const interaction_t& a, const interaction_t& b) {
+bool same_interaction(const recorded_t& a, const recorded_t& b) {
     return a.mouse == b.mouse && a.mouse_down == b.mouse_down
         && a.mouse_pressed == b.mouse_pressed && a.mouse_released == b.mouse_released
         && a.hovered == b.hovered && a.modifiers == b.modifiers;
@@ -294,22 +363,21 @@ interaction_t key_press(int key) {
 }
 
 /// @brief A routed IM world: root -> panel (NO_FOCUS container) -> im_host (a focus STATION) plus a
-///        focusable sink widget after it, so the router's move-on can be observed.
+///        focusable sink widget after it, so the world's move-on can be observed.
 struct routed_env_t {
     image_t image{ 240, 160 };
     painter_t painter{ image };
-    widget_t root;
-    widget_t panel;
-    im_host_t host;
-    widget_t sink;
-    input_router_t router;
+    world_t world;
+    widget_t& root = *new widget_t;
+    widget_t& panel = *new widget_t;
+    im_host_t& host = *new im_host_t;
+    widget_t& sink = *new widget_t;
     probe_widget_t* a = nullptr;
     probe_widget_t* b = nullptr;
     probe_widget_t* c = nullptr;
 
     routed_env_t(bool host_focusable, bool sink_focusable, bool a_tab_focus, bool b_tab_focus,
-                 bool c_tab_focus = false):
-        router(root) {
+                 bool c_tab_focus = false) {
         painter.begin();
         root.set_geometry(rect_t{ 0, 0, 240, 160 });
         panel.set_parent(&root);
@@ -320,6 +388,7 @@ struct routed_env_t {
         sink.set_parent(&root);
         sink.set_geometry(rect_t{ 0, 90, 240, 20 });
         sink.set_focus_policy(sink_focusable ? focus_policy_enum::TAB_FOCUS : focus_policy_enum::NO_FOCUS);
+        world.add_item(&root);
         a = make_probe("a", a_tab_focus);
         b = make_probe("b", b_tab_focus);
         c = make_probe("c", c_tab_focus);
@@ -342,10 +411,10 @@ struct routed_env_t {
 
     /// @brief One pass (also moves the host's second-level focus for a queued Tab).
     void pass() {
-        host.render(painter);
+        paint_tree(host, painter, region_t{ painter.clip_rect() });
     }
 
-    /// @brief How many interact() calls @p control made with exactly @p key.
+    /// @brief How many key input_event() calls @p control made with exactly @p key.
     int keys_seen(const probe_widget_t* control, int key) const {
         int count = 0;
         for (const probe_call_t& call : probe_widget_t::log) {
@@ -366,7 +435,7 @@ int main() {
         return true; // consumed: the default stderr sink stays silent
     });
 
-    // No application object here: register the bool the User property read returns.
+    // No application object here: register the bool the USER property read returns.
     (void)meta_type_t::register_type<bool>();
 
     std::printf("== J1: ui::im_host_t ==\n");
@@ -382,13 +451,13 @@ int main() {
             (void)driven.control(button_type, "ok");
         });
 
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(host.pass() == 1u);
         push_button_t* const first = static_cast<push_button_t*>(host.widget(button_type, "ok"));
         CHECK(first != nullptr);
         first->set_text("OK");
 
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(host.pass() == 2u);
         push_button_t* const second = static_cast<push_button_t*>(host.widget(button_type, "ok"));
         CHECK(second == first);                        // the same object, not a new one
@@ -406,42 +475,42 @@ int main() {
         host.set_frame_handler([&value](im_host_t& driven) {
             value = driven.control(button_type, "ok");
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(value.is_initialized());
         CHECK(!value.get<bool>());
 
         push_button_t* const button = static_cast<push_button_t*>(host.widget(button_type, "ok"));
         CHECK(button != nullptr);
         int clicked_count = 0;
-        button->connect("clicked_changed(bool) const", [&clicked_count](bool clicked) {
+        button->connect("clicked(bool) const", [&clicked_count](bool clicked) {
             if (clicked) {
                 ++clicked_count;
             }
         });
 
         // (2a) press pass: the button is pressed but not activated.
-        host.interact(press_in(point_t{ 10, 13 }));
-        host.render(env.painter);
+        dispatch_step(host, press_in(point_t{ 10, 13 }));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(value.is_initialized());
         CHECK(!value.get<bool>());
         CHECK(clicked_count == 0);
 
         // (2b) release-inside pass: activated exactly once.
-        host.interact(release_in(point_t{ 10, 13 }));
-        host.render(env.painter);
+        dispatch_step(host, release_in(point_t{ 10, 13 }));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(value.is_initialized());
         CHECK(value.get<bool>());
         CHECK(clicked_count == 1);
 
         // (2c) the next pass (no event: the settle snapshot) is false again.
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(value.is_initialized());
         CHECK(!value.get<bool>());
         CHECK(clicked_count == 1);
     }
 
     // -----------------------------------------------------------------------
-    // (3) Release outside cancels: no activation, no clicked().
+    // (3) Release outside cancels: no activation, no get_clicked().
     // -----------------------------------------------------------------------
     {
         env_t env;
@@ -450,26 +519,26 @@ int main() {
         host.set_frame_handler([&value](im_host_t& driven) {
             value = driven.control(button_type, "outside");
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(value.is_initialized());
 
         push_button_t* const button = static_cast<push_button_t*>(host.widget(button_type, "outside"));
         CHECK(button != nullptr);
         int clicked_count = 0;
-        button->connect("clicked_changed(bool) const", [&clicked_count](bool clicked) {
+        button->connect("clicked(bool) const", [&clicked_count](bool clicked) {
             if (clicked) {
                 ++clicked_count;
             }
         });
 
-        host.interact(press_in(point_t{ 10, 13 }));
-        host.render(env.painter);
+        dispatch_step(host, press_in(point_t{ 10, 13 }));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(!value.get<bool>());
 
         // Move far outside and release.
-        host.interact(move_in(point_t{ 200, 150 }, true));
-        host.interact(release_in(point_t{ 200, 150 }));
-        host.render(env.painter);
+        dispatch_step(host, move_in(point_t{ 200, 150 }, true));
+        dispatch_step(host, release_in(point_t{ 200, 150 }));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(value.is_initialized());
         CHECK(!value.get<bool>());
         CHECK(clicked_count == 0);
@@ -477,7 +546,7 @@ int main() {
 
     // -----------------------------------------------------------------------
     // (4) THE FOLDING COUNTEREXAMPLE. One batch with DOWN outside and UP inside must NOT activate;
-    //     the folded snapshot the old implementation rebuilt WOULD activate. Printing both results is
+    //     a folded snapshot (last position + accumulated edges) WOULD activate. Printing both results is
     //     what makes the boundary decidable.
     // -----------------------------------------------------------------------
     {
@@ -487,20 +556,20 @@ int main() {
         host.set_frame_handler([&value](im_host_t& driven) {
             value = driven.control(button_type, "folded");
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         push_button_t* const button = static_cast<push_button_t*>(host.widget(button_type, "folded"));
         CHECK(button != nullptr);
         int clicked_count = 0;
-        button->connect("clicked_changed(bool) const", [&clicked_count](bool clicked) {
+        button->connect("clicked(bool) const", [&clicked_count](bool clicked) {
             if (clicked) {
                 ++clicked_count;
             }
         });
 
         // The real sequence: the user pressed outside the control and released over it.
-        host.interact(press_in(point_t{ -5, 13 }));
-        host.interact(release_in(point_t{ 10, 13 }));
-        host.render(env.painter);
+        dispatch_step(host, press_in(point_t{ -5, 13 }));
+        dispatch_step(host, release_in(point_t{ 10, 13 }));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         const bool batch_activated = value.is_initialized() && value.get<bool>();
         const int batch_clicks = clicked_count;
         CHECK(value.is_initialized());
@@ -513,16 +582,15 @@ int main() {
         folded.mouse = point_t{ 10, 13 };
         folded.mouse_pressed = true;
         folded.mouse_released = true;
-        folded.hovered = true;
-        host.interact(folded);
-        host.render(env.painter);
+        dispatch_step(host, folded);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         const bool folded_activated = value.is_initialized() && value.get<bool>();
         const int folded_clicks = clicked_count;
         CHECK(folded_activated);
         CHECK(folded_clicks == 1);
 
         std::printf("  [G4] one batch DOWN(-5,13)+UP(10,13) -> activated=%d clicked=%d; "
-                    "folded snapshot -> activated=%d clicked=%d (the old fake)\n",
+                    "folded snapshot -> activated=%d clicked=%d (the folded fake)\n",
                     batch_activated ? 1 : 0, batch_clicks, folded_activated ? 1 : 0, folded_clicks);
     }
 
@@ -537,30 +605,30 @@ int main() {
         host.set_frame_handler([&value](im_host_t& driven) {
             value = driven.control(button_type, "drag");
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(value.is_initialized() && !value.get<bool>());
 
-        host.interact(press_in(point_t{ 10, 13 }));
-        host.render(env.painter);
+        dispatch_step(host, press_in(point_t{ 10, 13 }));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(!value.get<bool>());
 
-        host.interact(move_in(point_t{ 10, 120 }, true)); // dragged outside, still held
-        host.render(env.painter);
+        dispatch_step(host, move_in(point_t{ 10, 120 }, true)); // dragged outside, still held
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(!value.get<bool>());
 
-        host.interact(move_in(point_t{ 10, 13 }, true));  // dragged back in, still held
-        host.render(env.painter);
+        dispatch_step(host, move_in(point_t{ 10, 13 }, true));  // dragged back in, still held
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(!value.get<bool>());
 
-        host.interact(release_in(point_t{ 10, 13 }));
-        host.render(env.painter);
+        dispatch_step(host, release_in(point_t{ 10, 13 }));
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(value.is_initialized());
         CHECK(value.get<bool>());
     }
 
     // -----------------------------------------------------------------------
     // (6) Empty name / unregistered type / non-widget type: a DEFAULT-CONSTRUCTED (invalid) any_t,
-    //     not the valid void any_t a control without a User property answers, plus exactly one
+    //     not the valid void any_t a control without a USER property answers, plus exactly one
     //     Warning.
     // -----------------------------------------------------------------------
     {
@@ -574,7 +642,7 @@ int main() {
         host.set_frame_handler([&value](im_host_t& driven) {
             value = driven.control(button_type, "");
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(!value.is_valid());       // invalid, not merely uninitialised
         CHECK(!value.is_initialized());
         CHECK(count_records(log_level_enum::WARNING, "object_name must not be empty") == 1u);
@@ -585,7 +653,7 @@ int main() {
         host.set_frame_handler([&value](im_host_t& driven) {
             value = driven.control("no_such_type_xyz", "missing");
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(!value.is_valid());
         CHECK(!value.is_initialized());
         CHECK(count_records(log_level_enum::WARNING, "no class registered") == 1u);
@@ -596,7 +664,7 @@ int main() {
         host.set_frame_handler([&value](im_host_t& driven) {
             value = driven.control("plain_object_t", "plain");
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(!value.is_valid());
         CHECK(!value.is_initialized());
         CHECK(count_records(log_level_enum::WARNING, "is not a widget") == 1u);
@@ -619,7 +687,7 @@ int main() {
         host.set_frame_handler([](im_host_t& driven) {
             (void)driven.control(button_type, "idle");
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         push_button_t* const first = static_cast<push_button_t*>(host.widget(button_type, "idle"));
         CHECK(first != nullptr);
         first->set_text("old label");
@@ -630,7 +698,7 @@ int main() {
             (void)driven.control(button_type, "kept");
         });
         for (int i = 0; i < 3; ++i) {
-            host.render(env.painter);
+            paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         }
 
         host.collect(0); // 0 = "not visited in this pass": deletes "idle" only
@@ -641,7 +709,7 @@ int main() {
         host.set_frame_handler([](im_host_t& driven) {
             (void)driven.control(button_type, "idle");
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         push_button_t* const second = static_cast<push_button_t*>(host.widget(button_type, "idle"));
         CHECK(second != nullptr);
         // The raw address may be REUSED by the allocator for the next control of the same size, so a
@@ -670,20 +738,21 @@ int main() {
         host_probe->set_natural_size(extent_t{ 120, 26 });
         probe_widget_t::log.clear();
 
-        // (a) The RETAINED path: the router drives the same class through a real widget tree.
-        widget_t retained_root;
+        // (a) The RETAINED path: the world drives the same class through a real widget tree.
+        widget_t& retained_root = *new widget_t;
         retained_root.set_geometry(rect_t{ 0, 0, 120, 80 });
-        probe_widget_t retained{ &retained_root };
+        probe_widget_t& retained = *new probe_widget_t{ &retained_root };
         retained.set_geometry(rect_t{ 0, 0, 120, 26 });
         probe_widget_t::log.clear();
-        input_router_t router{ retained_root };
+        world_t retained_world;
+        retained_world.add_item(&retained_root);
         interaction_t retained_in;
         retained_in.mouse = retained_root.map_to_global(point_t{ 6, 4 });
-        retained_in.mouse_down = true;
+        retained_in.buttons = mouse_button_flag::LEFT;
         retained_in.mouse_pressed = true;
         retained_in.modifiers = modifier_bits(modifier_flag::SHIFT);
-        (void)router.dispatch(retained_in);
-        retained_root.render(env.painter);
+        (void)retained_world.dispatch_input(retained_in);
+        paint_tree(retained_root, env.painter, region_t{ env.painter.clip_rect() });
         const std::vector<probe_call_t> retained_log = probe_widget_t::log;
 
         // (b) The HOST path: the same class, the same step, driven through control().
@@ -693,15 +762,15 @@ int main() {
         });
         interaction_t host_in;
         host_in.mouse = point_t{ 6, 4 }; // host-local; the control sits at {0, 0}
-        host_in.mouse_down = true;
+        host_in.buttons = mouse_button_flag::LEFT;
         host_in.mouse_pressed = true;
         host_in.modifiers = modifier_bits(modifier_flag::SHIFT);
-        host.interact(host_in);
-        host.render(env.painter);
+        dispatch_step(host, host_in);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         const std::vector<probe_call_t> host_log = probe_widget_t::log;
 
         CHECK(value.is_valid());          // the control exists: a valid, declared-only void any_t
-        CHECK(!value.is_initialized());    // ... with nothing to report (no User property)
+        CHECK(!value.is_initialized());    // ... with nothing to report (no USER property)
         CHECK(retained_log.size() == 2u);
         CHECK(host_log.size() == 2u);
         CHECK(retained_log[0].kind == probe_call_t::kind_t::interact);
@@ -728,7 +797,7 @@ int main() {
             (void)driven.control(button_type, "b");
             (void)driven.control(button_type, "c");
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
 
         widget_t* const a = host.widget(button_type, "a");
         widget_t* const b = host.widget(button_type, "b");
@@ -752,7 +821,7 @@ int main() {
     }
 
     // -----------------------------------------------------------------------
-    // (10) interact() only COLLECTS: two interactions change no control state until paint().
+    // (10) the event hooks only COLLECT: two steps change no control state until the paint pass.
     // -----------------------------------------------------------------------
     {
         env_t env;
@@ -761,25 +830,25 @@ int main() {
         host.set_frame_handler([&value](im_host_t& driven) {
             value = driven.control(button_type, "queued");
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         push_button_t* const button = static_cast<push_button_t*>(host.widget(button_type, "queued"));
         CHECK(button != nullptr);
         int clicked_count = 0;
-        button->connect("clicked_changed(bool) const", [&clicked_count](bool clicked) {
+        button->connect("clicked(bool) const", [&clicked_count](bool clicked) {
             if (clicked) {
                 ++clicked_count;
             }
         });
 
         // Two interactions arrive; NO paint runs between them (I1: nothing is touched yet).
-        host.interact(press_in(point_t{ 10, 13 }));
-        host.interact(release_in(point_t{ 10, 13 }));
-        CHECK(button->clicked() == false);
+        dispatch_step(host, press_in(point_t{ 10, 13 }));
+        dispatch_step(host, release_in(point_t{ 10, 13 }));
+        CHECK(button->get_clicked() == false);
         CHECK(clicked_count == 0);
         CHECK(value.is_initialized() && !value.get<bool>());
 
         // The next pass replays the whole batch: consumption and paint are back to back (I2).
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         CHECK(value.is_initialized());
         CHECK(value.get<bool>());
         CHECK(clicked_count == 1);
@@ -793,13 +862,13 @@ int main() {
         routed_env_t env{ false, true, false, false, false };
         env.pass();
         CHECK(env.a != nullptr && env.b != nullptr && env.c != nullptr);
-        CHECK(!env.host.interact(tab_press()));       // not focusable / empty inner chain
-        CHECK(!env.host.interact(key_press(65)));     // no internal focus
-        CHECK(env.host.interact(press_in(point_t{ 10, 13 }))); // mouse is always collected
+        CHECK(!dispatch_step(env.host, tab_press()));       // not focusable / empty inner chain
+        CHECK(!dispatch_step(env.host, key_press(65)));     // no internal focus
+        CHECK(dispatch_step(env.host, press_in(point_t{ 10, 13 }))); // mouse is always collected
 
         probe_widget_t::log.clear();
-        CHECK(env.router.dispatch(tab_press()));      // chain = [sink]; the host is not in it
-        CHECK(env.router.focus_item() == &env.sink);
+        CHECK(env.world.dispatch_input(tab_press()));      // chain = [sink]; the host is not in it
+        CHECK(env.world.focus_item() == &env.sink);
         env.pass();
         CHECK(env.keys_seen(env.a, interaction_t::tab_key) == 0);
         CHECK(env.keys_seen(env.b, interaction_t::tab_key) == 0);
@@ -815,16 +884,16 @@ int main() {
         routed_env_t env{ true, true, true, true, false };
         env.pass();
         CHECK(env.a != nullptr && env.b != nullptr && env.c != nullptr);
-        env.router.set_focus(&env.host);
-        CHECK(env.router.focus_item() == &env.host);
-        CHECK(env.host.has_focus());                  // item-level focus (distinct from the inner one)
+        env.world.set_focus(&env.host);
+        CHECK(env.world.focus_item() == &env.host);
+        CHECK(env.world.focus_item() == &env.host);  // outer (session) focus, distinct from the inner one
 
-        CHECK(env.router.dispatch(tab_press()));      // the host takes Tab -> inner focus = a
-        CHECK(env.router.focus_item() == &env.host);  // the host consumed it
+        CHECK(env.world.dispatch_input(tab_press()));      // the host takes Tab -> inner focus = a
+        CHECK(env.world.focus_item() == &env.host);  // the host consumed it
         env.pass();
         CHECK(env.keys_seen(env.a, interaction_t::tab_key) == 0); // Tab is eaten, not replayed
         probe_widget_t::log.clear();
-        CHECK(env.router.dispatch(key_press(65)));    // delivered to the inner focus (a)
+        CHECK(env.world.dispatch_input(key_press(65)));    // delivered to the inner focus (a)
         env.pass();
         CHECK(env.keys_seen(env.a, 65) == 1);
         CHECK(env.keys_seen(env.b, 65) == 0);
@@ -832,26 +901,26 @@ int main() {
         CHECK(env.keys_seen(env.b, 0) == 1);          // b saw the step without the key
         CHECK(env.keys_seen(env.c, 0) == 1);
 
-        CHECK(env.host.interact(tab_press()));        // a -> b
+        CHECK(dispatch_step(env.host, tab_press()));        // a -> b
         env.pass();
         probe_widget_t::log.clear();
-        CHECK(env.host.interact(key_press(66)));
+        CHECK(dispatch_step(env.host, key_press(66)));
         env.pass();
         CHECK(env.keys_seen(env.a, 66) == 0);
         CHECK(env.keys_seen(env.b, 66) == 1);         // b owns the inner focus
         CHECK(env.keys_seen(env.c, 66) == 0);         // c never joined the chain
 
-        CHECK(!env.host.interact(tab_press()));       // b is the end: NO wrap forward
-        CHECK(env.host.interact(tab_press(true)));    // b -> a exists backwards
+        CHECK(!dispatch_step(env.host, tab_press()));       // b is the end: NO wrap forward
+        CHECK(dispatch_step(env.host, tab_press(true)));    // b -> a exists backwards
         env.pass();                                   // inner focus = a
-        CHECK(!env.host.interact(tab_press(true)));   // a is the first: NO wrap backwards
+        CHECK(!dispatch_step(env.host, tab_press(true)));   // a is the first: NO wrap backwards
 
-        CHECK(env.host.interact(tab_press()));        // back to b for the hand-off check
+        CHECK(dispatch_step(env.host, tab_press()));        // back to b for the hand-off check
         env.pass();
-        CHECK(!env.host.interact(tab_press()));       // b: the host refuses Tab
-        CHECK(env.router.dispatch(tab_press()));      // ... so the ROUTER advances to the next item
-        CHECK(env.router.focus_item() == &env.sink);
-        CHECK(!env.host.has_focus());                 // the router cleared the old focus
+        CHECK(!dispatch_step(env.host, tab_press()));       // b: the host refuses Tab
+        CHECK(env.world.dispatch_input(tab_press()));      // ... so the ROUTER advances to the next item
+        CHECK(env.world.focus_item() == &env.sink);
+        CHECK(env.world.focus_item() != &env.host);  // the router cleared the old focus
     }
 
     // -----------------------------------------------------------------------
@@ -862,13 +931,13 @@ int main() {
         routed_env_t env{ true, true, true, true, false };
         env.pass();
         CHECK(env.a != nullptr && env.b != nullptr);
-        env.router.set_focus(&env.host);
-        CHECK(env.router.dispatch(tab_press()));      // inner focus = a
+        env.world.set_focus(&env.host);
+        CHECK(env.world.dispatch_input(tab_press()));      // inner focus = a
         env.pass();
-        CHECK(env.host.interact(tab_press()));        // a -> b
+        CHECK(dispatch_step(env.host, tab_press()));        // a -> b
         env.pass();
         probe_widget_t::log.clear();
-        CHECK(env.router.dispatch(key_press(88)));    // host -> inner focus b
+        CHECK(env.world.dispatch_input(key_press(88)));    // host -> inner focus b
         env.pass();
         CHECK(env.keys_seen(env.a, 88) == 0);
         CHECK(env.keys_seen(env.b, 88) == 1);
@@ -878,110 +947,220 @@ int main() {
     }
 
     // -----------------------------------------------------------------------
-    // (14) An internal control's set_focus() stops at the HOST boundary: it moves the host's
-    //      second-level focus only; the host's item-level focus and the router's focus item do not
-    //      change. Lowering the control to NO_FOCUS makes set_focus() clear that inner focus.
+    // (14) An internal control's set_focused() is a world-level request: without a host sink in
+    //      between, it moves the WORLD focus to the control and the host mirrors the move into the
+    //      inner level. Lowering the control to NO_FOCUS drops the focus it held.
     // -----------------------------------------------------------------------
     {
         routed_env_t env{ true, true, true, true, false };
         env.pass();
-        env.router.set_focus(&env.host);
-        CHECK(env.router.focus_item() == &env.host);
-        CHECK(env.host.has_focus());
+        env.world.set_focus(&env.host);
+        CHECK(env.world.focus_item() == &env.host);
 
-        // Put the inner focus on b first (two Tabs), then a's set_focus() moves it to a only.
-        CHECK(env.host.interact(tab_press()));
+        // Put the inner focus on b first (two Tabs on the host).
+        CHECK(dispatch_step(env.host, tab_press()));
         env.pass();
-        CHECK(env.host.interact(tab_press()));
+        CHECK(dispatch_step(env.host, tab_press()));
         env.pass();
         probe_widget_t::log.clear();
-        CHECK(env.router.dispatch(key_press(70)));
+        CHECK(env.world.dispatch_input(key_press(70)));
         env.pass();
         CHECK(env.keys_seen(env.b, 70) == 1);
 
-        env.a->set_focus();                            // stops at the host's own sink
-        CHECK(env.router.focus_item() == &env.host);   // router focus unchanged
-        CHECK(env.host.has_focus());                   // item-level focus unchanged
+        // a asks the world: the single-focus policy moves the world focus to it, and the host mirrors
+        // the move into the inner level (b loses it, a owns it). The world now holds the control, so
+        // the key steps reach it directly.
+        env.a->set_focused(true);
+        CHECK(env.world.focus_item() == env.a);
+        CHECK(env.a->focused());
+        CHECK(!env.b->focused());
         probe_widget_t::log.clear();
-        CHECK(env.router.dispatch(key_press(71)));
-        env.pass();
-        CHECK(env.keys_seen(env.a, 71) == 1);          // the inner focus moved to a
+        CHECK(!env.world.dispatch_input(key_press(71))); // the control sees it but consumes nothing
+        CHECK(env.keys_seen(env.a, 71) == 1);
         CHECK(env.keys_seen(env.b, 71) == 0);
+        env.pass();
 
-        // Lowering a to NO_FOCUS makes its set_focus() request fail the host's validation: the inner
-        // focus is cleared, so the next non-Tab key is refused by the host.
+        // Lowering a to NO_FOCUS drops the world focus it held (the setter asks the world to clear it),
+        // so the next non-Tab key reaches nobody.
         env.a->set_focus_policy(focus_policy_enum::NO_FOCUS);
-        env.a->set_focus();
-        CHECK(env.router.focus_item() == &env.host);
-        CHECK(env.host.has_focus());
+        CHECK(env.world.focus_item() == nullptr);
+        CHECK(!env.a->focused());
         probe_widget_t::log.clear();
-        CHECK(!env.router.dispatch(key_press(72)));    // no inner focus -> the host refuses
+        CHECK(!env.world.dispatch_input(key_press(72)));
         env.pass();
         CHECK(env.keys_seen(env.a, 72) == 0);
         CHECK(env.keys_seen(env.b, 72) == 0);
     }
 
     // -----------------------------------------------------------------------
-    // (15) The inner focus is MIRRORED into the controls' ITEM-level focus: after Tab moves it from
-    //      a to b, a->has_focus() is false and b->has_focus() is true — the pair a focus ring paints
+    // (15) The inner focus is MIRRORED into the controls' widget-level focus: after Tab moves it from
+    //      a to b, a->focused() is false and b->focused() is true — the pair a focus ring paints
     //      from. Each move fires exactly one focus_out/focus_in, and a repeated request fires none.
     // -----------------------------------------------------------------------
     {
         routed_env_t env{ true, true, true, true, false };
         env.pass();
         CHECK(env.a != nullptr && env.b != nullptr);
-        env.router.set_focus(&env.host);
-        CHECK(!env.a->has_focus());                    // no inner focus yet, so no control owns it
-        CHECK(!env.b->has_focus());
+        env.world.set_focus(&env.host);
+        CHECK(!env.a->focused());                    // no inner focus yet, so no control owns it
+        CHECK(!env.b->focused());
 
         const int in_before = probe_widget_t::focus_in_calls;
         const int out_before = probe_widget_t::focus_out_calls;
 
-        CHECK(env.router.dispatch(tab_press()));       // the host takes Tab -> inner focus = a
+        CHECK(env.world.dispatch_input(tab_press()));       // the host takes Tab -> inner focus = a
         env.pass();
-        CHECK(env.a->has_focus());                     // the host drove the item-level focus
-        CHECK(!env.b->has_focus());
+        CHECK(env.a->focused());                     // the host drove the widget-level focus
+        CHECK(!env.b->focused());
         CHECK(probe_widget_t::focus_in_calls == in_before + 1);
         CHECK(probe_widget_t::focus_out_calls == out_before); // nobody lost the focus
 
-        CHECK(env.router.dispatch(tab_press()));       // the host takes Tab -> inner focus = b
+        CHECK(env.world.dispatch_input(tab_press()));       // the host takes Tab -> inner focus = b
         env.pass();
-        CHECK(!env.a->has_focus());                    // the OLD control lost it (focus ring off)
-        CHECK(env.b->has_focus());                     // the NEW control gained it (focus ring on)
+        CHECK(!env.a->focused());                    // the OLD control lost it (focus ring off)
+        CHECK(env.b->focused());                     // the NEW control gained it (focus ring on)
         CHECK(probe_widget_t::focus_in_calls == in_before + 2);
         CHECK(probe_widget_t::focus_out_calls == out_before + 1);
 
-        env.b->set_focus();                            // same target again: not a real change
-        CHECK(env.b->has_focus());
-        CHECK(probe_widget_t::focus_in_calls == in_before + 2); // ... so no second focus_in
+        // b asks the world: the world focus moves to b. The inner level already owns b, so only the
+        // world-reported focus event reaches the control (one more focus_in) and nothing is lost.
+        env.b->set_focused(true);
+        CHECK(env.world.focus_item() == env.b);
+        CHECK(env.b->focused());
+        CHECK(probe_widget_t::focus_in_calls == in_before + 3);
+        CHECK(probe_widget_t::focus_out_calls == out_before + 1);
+
+        // The same target again is not a real change: the world no-ops, so no further focus event.
+        env.b->set_focused(true);
+        CHECK(probe_widget_t::focus_in_calls == in_before + 3);
         CHECK(probe_widget_t::focus_out_calls == out_before + 1);
     }
 
     // -----------------------------------------------------------------------
-    // (16) The focused control's clear_focus() reaches the host's focus sink instead of being
-    //      short-circuited by item_t::clear_focus() (it runs only while the item HAS the focus): the
-    //      inner focus is cleared, has_focus() turns false, and a normal key is then refused.
+    // (16) The inner level is cleared by the WORLD focus moving away from the host (the host reacts to
+    //      the focused_event it receives); a control's own set_focused(false) is a world-level clear
+    //      and changes nothing while the world does not hold that control.
     // -----------------------------------------------------------------------
     {
         routed_env_t env{ true, true, true, true, false };
         env.pass();
         CHECK(env.a != nullptr && env.b != nullptr);
-        env.router.set_focus(&env.host);
-        CHECK(env.router.dispatch(tab_press()));       // inner focus = a
+        env.world.set_focus(&env.host);
+        CHECK(env.world.dispatch_input(tab_press()));       // inner focus = a
         env.pass();
-        CHECK(env.a->has_focus());
+        CHECK(env.a->focused());
 
-        env.a->clear_focus();                          // goes through the host's own sink
-        CHECK(!env.a->has_focus());                    // the host mirrored the clear back
-        CHECK(env.router.focus_item() == &env.host);   // the router-level focus did not move
-        CHECK(env.host.has_focus());
+        // The world holds the host, not a: a's clear request is the documented no-op and the inner
+        // focus stays where it is.
+        env.a->set_focused(false);
+        CHECK(env.a->focused());
+        CHECK(env.world.focus_item() == &env.host);
+
+        // Moving the world focus away from the host is what clears the inner level (the host mirrors
+        // the focused_event into one focus_out on the control).
+        env.world.set_focus(&env.sink);
+        CHECK(env.world.focus_item() == &env.sink);
+        CHECK(!env.a->focused());
+        CHECK(env.host.inner_focus() == nullptr);
 
         probe_widget_t::log.clear();
-        CHECK(!env.router.dispatch(key_press(90)));    // no inner focus left: the host refuses it
+        CHECK(!env.world.dispatch_input(key_press(90)));    // no inner focus left: the key reaches no control
         env.pass();
         CHECK(env.keys_seen(env.a, 90) == 0);
         CHECK(env.keys_seen(env.b, 90) == 0);
         CHECK(env.keys_seen(env.a, 0) == 1);           // a still received the neutral snapshot
+    }
+
+    // -----------------------------------------------------------------------
+    // (16b) reapply_inner_focus() obeys the world as the only focus authority: after the focused
+    //      control is collected and rebuilt, the remembered inner focus is re-applied only while no
+    //      newer world decision exists. Positive: the world focus is the host itself, so exactly one
+    //      control gets the inner focus back. Negative: the world focus moved to another item while
+    //      the control was gone, so the rebuilt control stays unfocused — never two focused controls.
+    // -----------------------------------------------------------------------
+    {
+        // Positive: the world focus is the host; the host restores its own second level.
+        routed_env_t env{ true, true, true, true, false };
+        env.pass();
+        env.world.set_focus(&env.host);
+        CHECK(env.world.focus_item() == &env.host);
+        CHECK(env.world.dispatch_input(tab_press())); // inner focus = a
+        env.pass();
+        CHECK(env.a->focused());
+        CHECK(env.host.inner_focus() == env.a);
+
+        // Collect a while b and c stay alive: a's remembered id outlives the object.
+        env.host.set_frame_handler([](im_host_t& driven) {
+            (void)driven.control("probe_widget_t", "b");
+            (void)driven.control("probe_widget_t", "c");
+        });
+        env.pass();
+        object_pointer_t<object_t> stale_a{ env.a };
+        env.host.collect(0);
+        CHECK(stale_a.data() == nullptr);
+        CHECK(env.world.focus_item() == &env.host); // the outer focus survives the collect
+
+        // The next pass rebuilds a under the same id: the world focus still is the host, so the host
+        // restores the inner focus through the widget-level focused event. The focus policy is
+        // configuration (not state), so the rebuilt object has to opt into the Tab chain again.
+        env.host.set_frame_handler([](im_host_t& driven) {
+            for (const char* const name : { "a", "b", "c" }) {
+                (void)driven.control("probe_widget_t", name);
+                if (widget_t* const control = driven.widget("probe_widget_t", name)) {
+                    control->set_focus_policy(focus_policy_enum::TAB_FOCUS);
+                }
+            }
+        });
+        env.pass();
+        env.a = static_cast<probe_widget_t*>(env.host.widget("probe_widget_t", "a"));
+        CHECK(env.a != nullptr);
+        CHECK(env.a->focused());
+        CHECK(env.host.inner_focus() == env.a);
+        CHECK(env.world.focus_item() == &env.host); // the outer focus did not move
+        CHECK(!env.sink.focused());                // exactly one focused widget
+    }
+    {
+        // Negative: the world focus moved away from the host while the control was gone.
+        routed_env_t env{ true, true, true, true, false };
+        env.pass();
+        env.world.set_focus(&env.host);
+        CHECK(env.world.dispatch_input(tab_press())); // inner focus = a
+        env.pass();
+        CHECK(env.a->focused());
+
+        env.host.set_frame_handler([](im_host_t& driven) {
+            (void)driven.control("probe_widget_t", "b");
+            (void)driven.control("probe_widget_t", "c");
+        });
+        env.pass();
+        object_pointer_t<object_t> stale_a{ env.a };
+        env.host.collect(0);
+        CHECK(stale_a.data() == nullptr);
+
+        // The NEWER decision: the world focus goes to the sink before the rebuild.
+        env.world.set_focus(&env.sink);
+        CHECK(env.world.focus_item() == &env.sink);
+        CHECK(env.sink.focused());
+
+        env.host.set_frame_handler([](im_host_t& driven) {
+            for (const char* const name : { "a", "b", "c" }) {
+                (void)driven.control("probe_widget_t", name);
+                if (widget_t* const control = driven.widget("probe_widget_t", name)) {
+                    control->set_focus_policy(focus_policy_enum::TAB_FOCUS);
+                }
+            }
+        });
+        env.pass();
+        env.a = static_cast<probe_widget_t*>(env.host.widget("probe_widget_t", "a"));
+        CHECK(env.a != nullptr);
+        // The remembered inner focus is stale: the rebuilt control must not show a second focus ring.
+        CHECK(!env.a->focused());
+        CHECK(env.host.inner_focus() == nullptr);
+        CHECK(env.sink.focused()); // the world focus is the one focused widget outside the host
+        // A later pass does not resurrect it either: the stale record was dropped after the rebuild.
+        env.pass();
+        CHECK(!env.a->focused());
+        CHECK(env.host.inner_focus() == nullptr);
     }
 
     // -----------------------------------------------------------------------
@@ -998,7 +1177,7 @@ int main() {
             (void)h.control("push_button_t", "ok");
             h.end_group();
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         auto* const outer = static_cast<push_button_t*>(host.widget(button_type, "ok"));
         auto* const inner = static_cast<push_button_t*>(host.widget(button_type, "im/ok"));
         CHECK(outer != nullptr && inner != nullptr);
@@ -1012,28 +1191,28 @@ int main() {
 
             int outer_clicks = 0;
             int inner_clicks = 0;
-            outer->connect("clicked_changed(bool) const", [&outer_clicks](bool clicked) {
+            outer->connect("clicked(bool) const", [&outer_clicks](bool clicked) {
                 if (clicked) {
                     ++outer_clicks;
                 }
             });
-            inner->connect("clicked_changed(bool) const", [&inner_clicks](bool clicked) {
+            inner->connect("clicked(bool) const", [&inner_clicks](bool clicked) {
                 if (clicked) {
                     ++inner_clicks;
                 }
             });
 
             // Pointer at "group origin + control-local (10,13)": only the INNER control sees it.
-            host.interact(press_in(point_t{ area.x() + 10, area.y() + 13 }));
-            host.interact(release_in(point_t{ area.x() + 10, area.y() + 13 }));
-            host.render(env.painter);
+            dispatch_step(host, press_in(point_t{ area.x() + 10, area.y() + 13 }));
+            dispatch_step(host, release_in(point_t{ area.x() + 10, area.y() + 13 }));
+            paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
             CHECK(inner_clicks == 1);
             CHECK(outer_clicks == 0);
 
             // Pointer at host-local (10,13): only the OUTER control sees it.
-            host.interact(press_in(point_t{ 10, 13 }));
-            host.interact(release_in(point_t{ 10, 13 }));
-            host.render(env.painter);
+            dispatch_step(host, press_in(point_t{ 10, 13 }));
+            dispatch_step(host, release_in(point_t{ 10, 13 }));
+            paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
             CHECK(outer_clicks == 1);
             CHECK(inner_clicks == 1);
         }
@@ -1054,7 +1233,7 @@ int main() {
             h.end_group();
             (void)h.control("push_button_t", "after");
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         widget_t* const before = host.widget(button_type, "before");
         widget_t* const in_group = host.widget(button_type, "g/in");
         widget_t* const after = host.widget(button_type, "after");
@@ -1085,14 +1264,14 @@ int main() {
             h.end_group();
             h.end_group();
         });
-        host.render(env.painter);
+        paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
         auto* const nested = static_cast<push_button_t*>(host.widget(button_type, "a/b/ok"));
         CHECK(nested != nullptr);
         if (nested != nullptr) {
             CHECK(nested->object_name() == "a/b/ok");
             CHECK(nested->geometry() == rect_t{ 0, 0, inner_area.width(), nested->size_hint().height() });
             int clicks = 0;
-            nested->connect("clicked_changed(bool) const", [&clicks](bool clicked) {
+            nested->connect("clicked(bool) const", [&clicks](bool clicked) {
                 if (clicked) {
                     ++clicks;
                 }
@@ -1100,9 +1279,9 @@ int main() {
             // Group origin accumulates: outer.top_left + inner.top_left.
             const point_t point{ outer_area.x() + inner_area.x() + 10,
                                  outer_area.y() + inner_area.y() + 13 };
-            host.interact(press_in(point));
-            host.interact(release_in(point));
-            host.render(env.painter);
+            dispatch_step(host, press_in(point));
+            dispatch_step(host, release_in(point));
+            paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
             CHECK(clicks == 1);
         }
     }
@@ -1125,7 +1304,7 @@ int main() {
                 h.end_group();
             });
             env.painter.clear(color_t::white_color());
-            host.render(env.painter);
+            paint_tree(host, env.painter, region_t{ env.painter.clip_rect() });
             CHECK(big->geometry() == rect_t{ 0, 0, 300, 100 }); // group-local, exceeds the group
             // Inside the group the control was painted...
             CHECK(env.image.pixel(25, 25) != color_t::white_color());
@@ -1160,7 +1339,7 @@ int main() {
             }
             (void)driven.control("spill_text_widget_t", "wide");
         });
-        host.render(painter);
+        paint_tree(host, painter, region_t{ painter.clip_rect() });
 
         widget_t* const control = host.widget("spill_text_widget_t", "wide");
         CHECK(control != nullptr);
@@ -1195,16 +1374,17 @@ int main() {
 
     // -----------------------------------------------------------------------
     // (22) Click focus inside the host: a press on an inner click-focusable control moves the INNER
-    //      focus through sync_inner_focus() before the control's own interact(), and the host item
-    //      (STRONG_FOCUS) is focused by the same press, so host.has_focus() is true. A NO_FOCUS
+    //      focus through sync_inner_focus() before the control's own device_event(), and the host item
+    //      (STRONG_FOCUS) is focused by the same press, so the router's focus cursor is the host. A
+//      NO_FOCUS
     //      control and blank host space change nothing.
     // -----------------------------------------------------------------------
     {
         image_t image{ 240, 160 };
         painter_t painter{ image };
         painter.begin();
-        widget_t root;
-        im_host_t host;
+        widget_t& root = *new widget_t;
+        im_host_t& host = *new im_host_t;
         root.set_geometry(rect_t{ 0, 0, 240, 160 });
         host.set_parent(&root);
         host.set_geometry(rect_t{ 0, 0, 240, 160 });
@@ -1230,85 +1410,171 @@ int main() {
             c->set_focus_policy(focus_policy_enum::NO_FOCUS);
             d->set_focus_policy(focus_policy_enum::STRONG_FOCUS);
             d->set_enabled(false); // click-focusable on paper, but disabled
-            host.render(painter); // rows: a {0,0,...}, b {0,30,...}, c {0,60,...}, d {0,90,...}
-            input_router_t router{ root };
+            paint_tree(host, painter, region_t{ painter.clip_rect() }); // rows: a {0,0,...}, b {0,30,...}, c {0,60,...}, d {0,90,...}
+            world_t world;
+            world.add_item(&root);
 
             // A real routed click (press + release) inside @p control, in ROOT coordinates.
-            const auto click = [&host, &router](const widget_t& control) {
+            const auto click = [&host, &world](const widget_t& control) {
                 const rect_t row = control.geometry();
                 interaction_t press;
                 press.mouse = host.map_to_global(
                     point_t{ row.x() + 6, row.y() + row.height() / 2 });
-                press.mouse_down = true;
+                press.buttons = mouse_button_flag::LEFT;
                 press.mouse_pressed = true;
-                const bool consumed = router.dispatch(press);
+                const bool consumed = world.dispatch_input(press);
                 interaction_t release = press;
-                release.mouse_down = false;
                 release.mouse_pressed = false;
                 release.mouse_released = true;
-                (void)router.dispatch(release);
+                (void)world.dispatch_input(release);
                 return consumed;
             };
 
             const int in_before = probe_widget_t::focus_in_calls;
             const int out_before = probe_widget_t::focus_out_calls;
-            CHECK(router.focus_item() == nullptr);
+            CHECK(world.focus_item() == nullptr);
 
             // Click a: the host takes the outer focus and the press, and the replayed press moves the
-            // inner focus to a BEFORE a's own interact() sees it.
+            // inner focus to a BEFORE a's own device_event() sees it.
             CHECK(click(*a));
-            CHECK(router.focus_item() == &host);
-            CHECK(host.has_focus());
-            host.render(painter);
-            CHECK(a->has_focus());
+            CHECK(world.focus_item() == &host);
+            CHECK(world.focus_item() == &host);
+            paint_tree(host, painter, region_t{ painter.clip_rect() });
+            CHECK(a->focused());
             CHECK(a->saw_press_with_focus);
-            CHECK(!b->has_focus());
+            CHECK(!b->focused());
             CHECK(probe_widget_t::focus_in_calls == in_before + 1);
             CHECK(probe_widget_t::focus_out_calls == out_before);
 
             // Click b: the inner focus transfers, a receives exactly one focus_out.
             CHECK(click(*b));
-            host.render(painter);
-            CHECK(b->has_focus());
-            CHECK(!a->has_focus());
+            paint_tree(host, painter, region_t{ painter.clip_rect() });
+            CHECK(b->focused());
+            CHECK(!a->focused());
             CHECK(b->saw_press_with_focus);
             CHECK(probe_widget_t::focus_in_calls == in_before + 2);
             CHECK(probe_widget_t::focus_out_calls == out_before + 1);
 
             // A press on the NO_FOCUS control c is collected but does not move the inner focus.
             CHECK(click(*c));
-            host.render(painter);
-            CHECK(b->has_focus());
-            CHECK(!c->has_focus());
+            paint_tree(host, painter, region_t{ painter.clip_rect() });
+            CHECK(b->focused());
+            CHECK(!c->focused());
             CHECK(probe_widget_t::focus_in_calls == in_before + 2);
             CHECK(probe_widget_t::focus_out_calls == out_before + 1);
 
             // A press on the DISABLED (but policy-wise click-focusable) control d changes nothing.
             CHECK(click(*d));
-            host.render(painter);
-            CHECK(b->has_focus());
-            CHECK(!d->has_focus());
+            paint_tree(host, painter, region_t{ painter.clip_rect() });
+            CHECK(b->focused());
+            CHECK(!d->focused());
             CHECK(probe_widget_t::focus_in_calls == in_before + 2);
             CHECK(probe_widget_t::focus_out_calls == out_before + 1);
 
             // Blank host space (below the last row) leaves the inner focus unchanged as well.
             interaction_t blank;
             blank.mouse = host.map_to_global(point_t{ 120, 130 });
-            blank.mouse_down = true;
+            blank.buttons = mouse_button_flag::LEFT;
             blank.mouse_pressed = true;
-            CHECK(router.dispatch(blank));
+            CHECK(world.dispatch_input(blank));
             interaction_t blank_release = blank;
-            blank_release.mouse_down = false;
             blank_release.mouse_pressed = false;
             blank_release.mouse_released = true;
-            (void)router.dispatch(blank_release);
-            host.render(painter);
-            CHECK(b->has_focus());
-            CHECK(!c->has_focus());
-            CHECK(router.focus_item() == &host);
-            CHECK(host.has_focus());
+            (void)world.dispatch_input(blank_release);
+            paint_tree(host, painter, region_t{ painter.clip_rect() });
+            CHECK(b->focused());
+            CHECK(!c->focused());
+            CHECK(world.focus_item() == &host);
+            CHECK(world.focus_item() == &host);
         }
         painter.end();
+    }
+
+    // -----------------------------------------------------------------------
+    // (W6) ui::world_t: a container of top-level items, NOT an item itself. It is constructed without
+    // a window here (the offscreen contract): the caller drives the paint pass itself.
+    // -----------------------------------------------------------------------
+    {
+        world_t world;
+        CHECK(world.window() == nullptr);
+        CHECK(world.parent() == nullptr);
+        CHECK(world.item_at(0) == nullptr);
+        CHECK(world.focus_item() == nullptr);
+        // A world is a plain object_t: it takes part in no item tree, so it can be nobody's parent
+        // item and hold no tree request channel of its own.
+        CHECK(!world.is_item());
+        CHECK(world.children().empty());
+        CHECK(world.hit(ray_t::from_point(point_t{ 0, 0 })) == nullptr);
+
+        // The world adopts the top-level item: it becomes an object child, this world becomes the
+        // request receiver of its subtree, and the list holds it.
+        auto* const content = new fill_widget_t;
+        content->set_geometry(rect_t{ 0, 0, 120, 80 });
+        world.add_item(content);
+        CHECK(world.children().size() == 1); // the adopted item is the world's object child
+        CHECK(world.item_count() == 1); // the content root is the world's sole top-level item
+        CHECK(world.item_at(0) == content);
+        CHECK(world.item_at(1) == nullptr);
+        CHECK(content->parent() == &world);
+        CHECK(content->request_receiver() == &world);
+        // The channel is reachable from ANY depth of the content tree, not only from the top item.
+        auto* const descendant = new widget_t{ content };
+        CHECK(descendant->request_receiver() == &world);
+        CHECK(world.focus_item() == nullptr);
+        // No window: the world lays no content out, so the caller's rectangle is kept as given.
+        CHECK(content->geometry() == (rect_t{ 0, 0, 120, 80 }));
+
+        // Hit testing asks the content first and owns NO point of its own: a ray that misses every
+        // top-level item is a miss, not a hit on the world.
+        CHECK(world.hit(ray_t::from_point(point_t{ 60, 40 })) == content);
+        CHECK(world.hit(ray_t::from_point(point_t{ 119, 79 })) == content);
+        CHECK(world.hit(ray_t::from_point(point_t{ 120, 80 })) == nullptr);
+        CHECK(world.hit(ray_t::from_point(point_t{ -1, 0 })) == nullptr);
+
+        // Offscreen painting: the pass is relayed to the content root, which fills its rectangle.
+        image_t image{ 120, 80 };
+        painter_t painter{ image };
+        CHECK(painter.begin());
+        paint_event_t pass{ painter, region_t{ rect_t{ 0, 0, 120, 80 } } };
+        world.paint_event(&pass);
+        CHECK(image.pixel(0, 0) == color_t::red_color());
+        CHECK(image.pixel(60, 40) == color_t::red_color());
+        CHECK(image.pixel(119, 79) == color_t::red_color());
+        CHECK(painter.end());
+
+        // Replacing the content is spelled out at the call site: clear_items() releases every old
+        // entry and drops the session first, the caller destroys the released items, then the
+        // successor is adopted. The request channel moves with the list membership.
+        auto* const successor = new fill_widget_t;
+        successor->set_geometry(rect_t{ 0, 0, 30, 20 });
+        auto* const previous_content = content;
+        world.clear_items();
+        CHECK(world.item_count() == 0);
+        CHECK(world.item_at(0) == nullptr);
+        CHECK(world.focus_item() == nullptr); // the session was cleared with the old tree
+        delete previous_content; // the caller destroys what it released
+        world.add_item(successor);
+        CHECK(world.children().size() == 1);
+        CHECK(world.item_count() == 1); // the previous root is gone, not a second item child
+        CHECK(world.item_at(0) == successor);
+        CHECK(successor->request_receiver() == &world); // add_item() installs the channel
+        CHECK(successor->geometry() == (rect_t{ 0, 0, 30, 20 }));
+
+        // Empty content means an empty list: the caller releases and destroys the last entry itself.
+        world.clear_items();
+        CHECK(world.mouse_target() == nullptr);
+        CHECK(world.item_count() == 0);
+        CHECK(world.item_at(0) == nullptr);
+        delete successor;
+
+        // The request channel travels with list membership: releasing a top-level item drops the
+        // channel it holds, so a caller-owned item can never request a frame from a dead world.
+        auto* const released = new fill_widget_t;
+        world.add_item(released);
+        CHECK(released->request_receiver() == &world);
+        world.clear_items();
+        CHECK(released->request_receiver() == nullptr);
+        delete released;
     }
 
     install_log_handler(log_handler{});

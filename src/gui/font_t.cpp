@@ -1,9 +1,7 @@
 #include "hwshqtb/gui/font_t.h"
 
-#include <array>
 #include <cstdint>
 
-#include "detail/builtin_glyph_table.h"
 #include "hwshqtb/gui/font_database_t.h"
 #include "hwshqtb/gui/font_engine_t.h"
 #include "hwshqtb/gui/text_layout_t.h"
@@ -56,12 +54,6 @@ namespace hwshqtb::gui {
         // about how wide a string is.
         const text_layout_t layout{ text, _font };
         return layout.extent();
-    }
-
-    std::array<std::uint8_t, font_t::glyph_height()> font_metrics_t::glyph_rows(int codepoint) const noexcept {
-        // The legacy row accessor reads the BUILT-IN table: it is the deterministic glyph-shape query the
-        // golden tests pin, and it deliberately ignores which family these metrics resolved to.
-        return detail::builtin_glyph_rows(codepoint);
     }
 
     void pin_builtin_font_family() noexcept {

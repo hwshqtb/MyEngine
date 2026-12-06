@@ -40,7 +40,7 @@ struct probe_t : object_t {
 };
 META_OBJECT(probe_t);
 
-/// A type nothing else registers: the no-alias path must still work exactly as before.
+/// A type nothing else registers: the no-alias path must register the primary name.
 struct alias_probe_t { };
 
 struct log_record_t {
@@ -180,7 +180,7 @@ int main(int argc, char** argv) {
     CHECK(has_message(log_level_enum::WARNING, "already a registered type name"));
     CHECK(meta_type_t::resolve_global("int") == int_bare);
 
-    // (6f) The no-alias call still registers the primary name exactly as before, and the explicit
+    // (6f) The no-alias call registers the primary name, and the explicit
     //      empty alias binds nothing (no Warning).
     const index_t alias_probe_id = meta_type_t::register_type<alias_probe_t>();
     CHECK(alias_probe_id >= 1);

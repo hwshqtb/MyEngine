@@ -24,6 +24,16 @@ namespace hwshqtb::gui::detail {
             throw std::runtime_error(std::string(api) + ": SDL_SaveBMP failed: " + SDL_GetError());
         }
     }
+
+    void write_frame(SDL_Renderer* renderer, std::string_view path) {
+        SDL_Surface* const raw = SDL_RenderReadPixels(renderer, nullptr);
+        if (raw == nullptr) {
+            throw std::runtime_error(std::string("window_t: SDL_RenderReadPixels failed: ")
+                                     + SDL_GetError());
+        }
+        write_bmp(raw, path, "window_t");
+    }
+
     SDL_Surface* load_bmp(std::string_view path) {
         const std::string path_copy{ path };
         SDL_Surface* const raw = SDL_LoadBMP(path_copy.c_str());

@@ -174,10 +174,10 @@ namespace hwshqtb::metaobject {
         }
         // Restores the pointer that was published before this call on every exit path, including an
         // exception from a slot: a finished loop is never reachable.
-        struct loop_guard {
+        struct loop_guard_t {
             thread_t* self;
             event_loop_t* previous;
-            ~loop_guard() {
+            ~loop_guard_t() {
                 std::scoped_lock lock(self->_mutex);
                 self->_loop = previous;
             }

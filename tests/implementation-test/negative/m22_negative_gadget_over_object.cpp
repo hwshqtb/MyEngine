@@ -13,11 +13,11 @@
 
 using namespace hwshqtb::metaobject;
 
-struct bad_gadget_over_object: object_t {
+struct bad_gadget_over_object_t: object_t {
     GADGET
 };
-META_OBJECT(bad_gadget_over_object);
+META_OBJECT(bad_gadget_over_object_t);
 
 int main() {
-    (void)bad_gadget_over_object::static_meta_object.class_name();
+    (void)bad_gadget_over_object_t::static_meta_object.class_name();
 }

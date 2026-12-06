@@ -9,7 +9,7 @@
 /// window_t owns one and maintains it from the platform's input steps (handle_input()): the platform
 /// half correlates the native events by the window they belong to, fills in one interaction_t per step
 /// and reports only this window's, so no backend type reaches the state. The immediate host
-/// (ui::im_host_t) is an item of the retained tree, so it receives input through the router and needs
+/// (ui::im_host_t) is an item of the retained tree, so it receives input through the world and needs
 /// no copy of this state. The mutators at the bottom exist for exactly two writers: window_t and a
 /// headless test.
 ///

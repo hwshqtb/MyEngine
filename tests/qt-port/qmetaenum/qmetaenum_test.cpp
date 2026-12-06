@@ -3,7 +3,7 @@
 //
 // QMetaEnum is ported as hwshqtb::metaobject::meta_enum_t. Qt obtains the handle from a type with
 // QMetaEnum::fromType<E>(); here the class-scope enum is named explicitly:
-//     meta_enum_t::from_type<tst_meta_enum_t>("SuperEnum")
+//     meta_enum_t::from_type<tst_meta_enum_t>("super_enum")
 // (a type may declare several enums, so the name is part of the API).
 //
 // QVERIFY/QCOMPARE become CHECK. The data-driven valuesToKeys() is expanded into one block per Qt
@@ -50,8 +50,8 @@ void check(bool ok, const char* what, int line) {
 struct tst_meta_enum_t : object_t {
     OBJECT
 public:
-    enum SuperEnum { SuperValue1 = 1, SuperValue2 = INT_MIN };
-    enum Flag { Flag1 = 1, Flag2 = INT_MIN };
+    enum super_enum { SuperValue1 = 1, SuperValue2 = INT_MIN };
+    enum flag_enum { Flag1 = 1, Flag2 = INT_MIN };
     // Q_DECLARE_FLAGS(Flags, Flag) / Q_FLAG(Flags) have no library equivalent: flag_t<Flag> is the
     // value layer, and no alias enum is registered in the meta-object (see from_type below).
 
@@ -59,7 +59,7 @@ public:
     // Qt::WindowFlags is declared in the Qt namespace (Q_FLAG_NS); the library covers only enums
     // declared inside a type, so the rows are reproduced with the same enumerator names and values.
     // Only the enumerators the rows exercise are declared; the values are Qt's.
-    enum WindowType {
+    enum window_type_flag {
         Window = 0x00000001,
         Dialog = 0x00000002 | Window,
         FramelessWindowHint = 0x00000800,
@@ -69,6 +69,9 @@ public:
         WindowMinMaxButtonsHint = WindowMinimizeButtonHint | WindowMaximizeButtonHint,
         WindowStaysOnTopHint = 0x00040000,
     };
+
+    /// @brief A bit set of window_type_flag values.
+    using window_type_t = flag_t<window_type_flag>;
 };
 META_OBJECT(tst_meta_enum_t);
 
@@ -84,12 +87,12 @@ std::int64_t keys_to_value(const meta_enum_t& me, std::string_view keys, bool& o
 
 // ported from tst_qmetaenum.cpp: fromType()
 void from_type() {
-    meta_enum_t meta = meta_enum_t::from_type<tst_meta_enum_t>("SuperEnum");
+    meta_enum_t meta = meta_enum_t::from_type<tst_meta_enum_t>("super_enum");
     CHECK(meta.is_valid());
     // Not ported — not a difference: this library derives is_flag strictly from the enumerator
     // values (pairwise disjoint under &). Declaring a flag is deliberately not supported: it would
     // let an enum that cannot be used as a flag be used as one.
-    CHECK(meta.name() == "SuperEnum");
+    CHECK(meta.name() == "super_enum");
     // Not ported — not a difference: enum_name() is not public API in this library; name() above is
     // the only enum name the handle exposes.
     // Not ported — not a difference: enclosing_meta_object() is not public API in this library.
@@ -104,7 +107,7 @@ void from_type() {
 void values_to_keys() {
     // ---- Row "Window": QMetaEnum::fromType<Qt::WindowFlags>(), Qt::Window, "Window" ----
     {
-        const meta_enum_t me = meta_enum_t::from_type<tst_meta_enum_t>("WindowType");
+        const meta_enum_t me = meta_enum_t::from_type<tst_meta_enum_t>("window_type_flag");
         const std::uint64_t flags = static_cast<std::uint64_t>(tst_meta_enum_t::Window);
         CHECK(me.value_to_keys(static_cast<std::int64_t>(flags)) == "Window");
         bool ok = false;
@@ -115,7 +118,7 @@ void values_to_keys() {
 
     // ---- Row "Frameless_Dialog": Qt::Dialog | Qt::FramelessWindowHint ----
     {
-        const meta_enum_t me = meta_enum_t::from_type<tst_meta_enum_t>("WindowType");
+        const meta_enum_t me = meta_enum_t::from_type<tst_meta_enum_t>("window_type_flag");
         const std::uint64_t flags =
             static_cast<std::uint64_t>(tst_meta_enum_t::Dialog)
             | static_cast<std::uint64_t>(tst_meta_enum_t::FramelessWindowHint);
@@ -129,7 +132,7 @@ void values_to_keys() {
     // ---- Row "Tool_MinMax_StaysOnTop": Qt::Tool | Qt::WindowMinMaxButtonsHint |
     //      Qt::WindowStaysOnTopHint ----
     {
-        const meta_enum_t me = meta_enum_t::from_type<tst_meta_enum_t>("WindowType");
+        const meta_enum_t me = meta_enum_t::from_type<tst_meta_enum_t>("window_type_flag");
         const std::uint64_t flags =
             static_cast<std::uint64_t>(tst_meta_enum_t::Tool)
             | static_cast<std::uint64_t>(tst_meta_enum_t::WindowMinMaxButtonsHint)
@@ -144,7 +147,7 @@ void values_to_keys() {
 
     // ---- Row "INT_MIN": QMetaEnum::fromType<Flags>(), quint64(uint(Flag2)), "Flag2" ----
     {
-        const meta_enum_t me = meta_enum_t::from_type<tst_meta_enum_t>("Flag");
+        const meta_enum_t me = meta_enum_t::from_type<tst_meta_enum_t>("flag_enum");
         const std::uint64_t flags =
             static_cast<std::uint64_t>(static_cast<std::uint32_t>(tst_meta_enum_t::Flag2));
         // value_to_keys() compares at the enum's underlying width (32 bits here), so the positive

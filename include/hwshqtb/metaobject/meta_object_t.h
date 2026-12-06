@@ -154,7 +154,7 @@ namespace hwshqtb::metaobject {
         ///       table", "must not derive from dynamic_base_t") expressed as a CONSTRAINT on the
         ///       object position. Every fixed_string_t form takes the object FIRST, so the constraint
         ///       pins the same position in all of them; the `Ret&` reading is (obj, Ret&, ...) and can
-        ///       therefore no longer mistake the object for the out slot, but the constraint still
+        ///       therefore not mistake the object for the out slot, but the constraint still
         ///       keeps a non-receiver out of the object position instead of letting it fail later,
         ///       inside the resolution.
         /// @note It does NOT replace the static_asserts in detail::ct_resolve(): a receiver that
@@ -1004,11 +1004,11 @@ namespace hwshqtb::metaobject {
         //     obj, signature | name, [Ret&], [connection_type_t], vs...
         //
         // The object is the one parameter every form shares. Putting it first also takes the out slot
-        // out of the first position, which is what removes the `std::string` out-slot collision: in
-        // the old order `invoke(out, "label()", obj)` had TWO viable candidates — the typed form
+        // out of the first position, which is what removes the `std::string` out-slot collision: with
+        // the out slot FIRST, `invoke(out, "label()", obj)` has TWO viable candidates — the typed form
         // (exact `std::string&`, user-defined `const char[]` -> string_view) and the untyped one
-        // (user-defined `std::string` -> string_view, exact rest) — so a std::string out slot could
-        // not be spelled at all. With the out slot third, its conversion no longer competes with the
+        // (user-defined `std::string` -> string_view, exact rest) — so a std::string out slot cannot
+        // be spelled at all. With the out slot third, its conversion does not compete with the
         // signature's: the typed form is strictly more specialized and wins.
         //
         // The overload sets are kept apart by constraints, because the tag now sits AMONG the

@@ -14,6 +14,7 @@
 
 #include "hwshqtb/gui/color_t.h"
 #include "hwshqtb/gui/geometry.h"
+#include "hwshqtb/gui/ray_t.h"
 
 using namespace hwshqtb::gui;
 
@@ -47,6 +48,14 @@ static_assert(rect_t{ 0, 0, 4, 3 }.contains(point_t{ 3, 2 }));
 static_assert(!rect_t{ 0, 0, 4, 3 }.contains(point_t{ 4, 2 }));
 static_assert(rect_t{ 0, 0, 4, 4 }.intersected(rect_t{ 2, 2, 4, 4 }) == rect_t{ 2, 2, 2, 2 });
 static_assert(rect_t{ 0, 0, 4, 4 }.translated(point_t{ 1, 1 }) == rect_t{ 1, 1, 4, 4 });
+static_assert(point_f_t{ 1.5, -2.5 }.x() == 1.5);
+static_assert((point_f_t{ 1.25, 2.5 } + point_f_t{ 0.75, 0.5 }) == point_f_t{ 2.0, 3.0 });
+static_assert((point_f_t{ 1.25, 2.5 } - point_f_t{ 0.75, 0.5 }) == point_f_t{ 0.5, 2.0 });
+static_assert(ray_t::from_point(point_t{ 7, -9 }).origin() == point_f_t{ 7.0, -9.0 });
+static_assert(ray_t::from_point(point_t{ 7, -9 }).pixel_origin() == point_t{ 7, -9 });
+static_assert(ray_t{ point_f_t{ 1.5, -1.5 }, point_f_t{} }.pixel_origin() == point_t{ 2, -2 });
+static_assert(ray_t{ point_f_t{ 1, 2 }, point_f_t{} }.translated(point_t{ 3, 4 }).origin()
+              == point_f_t{ 4.0, 6.0 });
 static_assert(color_t::black_color().to_argb() == 0xFF000000u);
 static_assert(color_t::white_color().to_argb() == 0xFFFFFFFFu);
 static_assert(color_t::red_color().to_argb() == 0xFFFF0000u);
@@ -260,7 +269,86 @@ int main() {
         CHECK((rect_t{ 4, 4, 2, 4 }.center() == point_t{ 5, 6 }));
     }
 
-    // ---- (7) color_t: named colours, from_rgb/from_argb, the ARGB word, round trip, is_opaque ----
+    // ---- (7) point_f_t: construction, accessors, arithmetic, equality ----
+    {
+        constexpr point_f_t origin;
+        CHECK(origin.x() == 0.0);
+        CHECK(origin.y() == 0.0);
+
+        point_f_t p{ -1.5, 2.25 };
+        CHECK(p.x() == -1.5);
+        CHECK(p.y() == 2.25);
+
+        p.set_x(0.5);
+        p.set_y(-0.75);
+        CHECK(p.x() == 0.5);
+        CHECK(p.y() == -0.75);
+        CHECK((p == point_f_t{ 0.5, -0.75 }));
+        CHECK(!(p == point_f_t{ 0.5, -0.7 }));
+
+        // operator+ / operator- are pure: the operands keep their values.
+        const point_f_t a{ 1.5, -2.5 };
+        const point_f_t b{ 0.25, 4.0 };
+        CHECK((a + b) == point_f_t{ 1.75, 1.5 });
+        CHECK((a - b) == point_f_t{ 1.25, -6.5 });
+        CHECK((a == point_f_t{ 1.5, -2.5 }));
+        CHECK((b == point_f_t{ 0.25, 4.0 }));
+    }
+
+    // ---- (8) ray_t: the 2D constructor, the rounded pixel origin and the parent->child move ----
+    {
+        // A default ray is the orthographic ray through the coordinate origin.
+        constexpr ray_t default_ray;
+        CHECK((default_ray.origin() == point_f_t{}));
+        CHECK((default_ray.direction() == point_f_t{}));
+        CHECK((default_ray.pixel_origin() == point_t{}));
+
+        // from_point(): the 2D constructor. The origin IS the point (no information is lost in it) and
+        // the direction is the zero vector, which is what "orthogonal to the paint plane" means here.
+        constexpr ray_t ray = ray_t::from_point(point_t{ 7, -9 });
+        CHECK((ray.origin() == point_f_t{ 7.0, -9.0 }));
+        CHECK((ray.direction() == point_f_t{}));
+        CHECK((ray.pixel_origin() == point_t{ 7, -9 }));
+
+        // An explicit origin/direction pair keeps both, and pixel_origin() only reads the origin.
+        constexpr ray_t oblique{ point_f_t{ 1.0, 2.0 }, point_f_t{ 0.5, -0.5 } };
+        CHECK((oblique.origin() == point_f_t{ 1.0, 2.0 }));
+        CHECK((oblique.direction() == point_f_t{ 0.5, -0.5 }));
+        CHECK((oblique.pixel_origin() == point_t{ 1, 2 }));
+
+        // pixel_origin() rounds to the NEAREST whole pixel, and an exact half goes away from zero
+        // (the same rule transform_t::map() uses): 1.5 -> 2, -1.5 -> -2, 2.5 -> 3, -2.5 -> -3.
+        CHECK((ray_t{ point_f_t{ 1.4, 1.4 }, point_f_t{} }.pixel_origin() == point_t{ 1, 1 }));
+        CHECK((ray_t{ point_f_t{ 1.6, 1.6 }, point_f_t{} }.pixel_origin() == point_t{ 2, 2 }));
+        CHECK((ray_t{ point_f_t{ -1.4, -1.4 }, point_f_t{} }.pixel_origin() == point_t{ -1, -1 }));
+        CHECK((ray_t{ point_f_t{ -1.6, -1.6 }, point_f_t{} }.pixel_origin() == point_t{ -2, -2 }));
+        CHECK((ray_t{ point_f_t{ 1.5, 2.5 }, point_f_t{} }.pixel_origin() == point_t{ 2, 3 }));
+        CHECK((ray_t{ point_f_t{ -1.5, -2.5 }, point_f_t{} }.pixel_origin() == point_t{ -2, -3 }));
+
+        // translated(): the parent -> child translation moves the origin, and leaves the direction
+        // alone (a direction is a free vector, so translating it would be wrong).
+        CHECK((ray.translated(point_t{ 3, 4 }).origin() == point_f_t{ 10.0, -5.0 }));
+        CHECK((ray.translated(point_t{ 3, 4 }).direction() == point_f_t{}));
+        CHECK((oblique.translated(point_t{ 2, 2 })
+               == ray_t{ point_f_t{ 3.0, 4.0 }, point_f_t{ 0.5, -0.5 } }));
+        CHECK((ray.translated(point_t{}).origin() == ray.origin()));  // the zero delta keeps the ray
+        CHECK((ray.translated(point_t{ 3, 4 }) == ray.translated(point_t{ 3, 4 })));
+        CHECK(!(ray.translated(point_t{ 3, 4 }) == ray));
+
+        // A sub-pixel origin survives the translation, so a caller may keep it to the last step and
+        // round once (rather than rounding at every level of the descent).
+        const ray_t fractional{ point_f_t{ 0.4, 0.4 }, point_f_t{} };
+        CHECK((fractional.translated(point_t{ 1, 1 }).origin() == point_f_t{ 1.4, 1.4 }));
+        CHECK((fractional.translated(point_t{ 1, 1 }).pixel_origin() == point_t{ 1, 1 }));
+
+        // Equality compares BOTH the origin and the direction.
+        constexpr ray_t both{ point_f_t{ 1, 2 }, point_f_t{ 3, 4 } };
+        CHECK((both == ray_t{ point_f_t{ 1, 2 }, point_f_t{ 3, 4 } }));
+        CHECK(!(both == ray_t{ point_f_t{ 1, 2 }, point_f_t{ 3, 5 } }));
+        CHECK(!(both == ray_t{ point_f_t{ 1, 3 }, point_f_t{ 3, 4 } }));
+    }
+
+    // ---- (9) color_t: named colours, from_rgb/from_argb, the ARGB word, round trip, is_opaque ----
     {
         // The default is opaque black.
         CHECK(color_t{}.red() == 0);

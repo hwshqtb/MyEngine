@@ -17,14 +17,45 @@ namespace hwshqtb::gui {
         return _damage;
     }
 
-    interact_event_t::interact_event_t(const interaction_t& step) noexcept:
-        // UI_PRESS is the wrong flavour; the step is not a state change but input. The core
-        // USER_INPUT family is what a window-level step is, and consumers dispatch on the type code.
-        ::hwshqtb::metaobject::event_t(::hwshqtb::metaobject::event_type_enum::USER),
-        _step(step) { }
+    device_event_t::device_event_t(const pointer_t& pointer) noexcept:
+        // A dedicated id, not the generic USER value: an item's event() dispatches on the type code,
+        // and USER is the open range custom events own. The payload is the INPUT itself — edges
+        // included — not a state change, so a state event id would misdescribe it.
+        ::hwshqtb::metaobject::event_t(::hwshqtb::metaobject::event_type_enum::UI_DEVICE),
+        _pointer(pointer) {
+        set_accepted(false); // an input step starts unconsumed; the receiver's accept() answers
+    }
 
-    const interaction_t& interact_event_t::step() const noexcept {
-        return _step;
+    const pointer_t& device_event_t::pointer() const noexcept {
+        return _pointer;
+    }
+
+    void device_event_t::accept() noexcept {
+        set_accepted(true);
+    }
+
+    bool device_event_t::is_accepted() const noexcept {
+        return ::hwshqtb::metaobject::event_t::is_accepted();
+    }
+
+    input_event_t::input_event_t(const input_t& input) noexcept:
+        // The plane-less half of the same split: one input step is delivered as exactly one of the
+        // two events, and this id is how the item layer tells which one it received.
+        ::hwshqtb::metaobject::event_t(::hwshqtb::metaobject::event_type_enum::UI_INPUT),
+        _input(input) {
+        set_accepted(false); // an input step starts unconsumed; the receiver's accept() answers
+    }
+
+    const input_t& input_event_t::input() const noexcept {
+        return _input;
+    }
+
+    void input_event_t::accept() noexcept {
+        set_accepted(true);
+    }
+
+    bool input_event_t::is_accepted() const noexcept {
+        return ::hwshqtb::metaobject::event_t::is_accepted();
     }
 
     close_event_t::close_event_t() noexcept:

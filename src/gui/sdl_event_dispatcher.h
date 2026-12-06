@@ -8,7 +8,7 @@
 
 #include <SDL3/SDL.h>
 
-#include "hwshqtb/metaobject/event_dispatcher.h"
+#include "hwshqtb/metaobject/event_dispatcher_t.h"
 
 namespace hwshqtb::gui::detail {
     /// @brief The SDL3 platform side of the event dispatcher.
@@ -21,7 +21,7 @@ namespace hwshqtb::gui::detail {
     ///
     /// @note One instance per process (sdl_event_dispatcher()), installed on the thread that runs the
     ///       loop and owns the windows: SDL initialises video for the calling thread.
-    class sdl_event_dispatcher_t final: public metaobject::event_dispatcher {
+    class sdl_event_dispatcher_t final: public metaobject::event_dispatcher_t {
     public:
         sdl_event_dispatcher_t() = default;
         ~sdl_event_dispatcher_t() override = default;

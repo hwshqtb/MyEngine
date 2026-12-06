@@ -2,7 +2,7 @@
 /// @brief The M16 Phase D demo plugin: a real shared library the end-to-end test loads.
 ///
 /// The DLL exports the two fixed C-linkage entry points plugin_loader_t resolves
-/// ("metaobject_plugin_instance" / "metaobject_plugin_metadata") and implements IGreeter
+/// ("metaobject_plugin_instance" / "metaobject_plugin_metadata") and implements igreeter_t
 /// through an ordinary object_t subclass. Everything the host observes - the interface vtable, the
 /// meta-object table, the any_t it builds - is compiled into this DLL, so the test would notice if
 /// it were talking to a host-side copy instead.
@@ -28,8 +28,8 @@ using namespace hwshqtb::metaobject;
 #endif
 
 namespace {
-    /// @brief How many demo_plugin_object instances this DLL has constructed.
-    /// @note The host reads it through IGreeter::init_count(): a value only this plugin's code owns.
+    /// @brief How many demo_plugin_object_t instances this DLL has constructed.
+    /// @note The host reads it through igreeter_t::init_count(): a value only this plugin's code owns.
     std::atomic<int> g_init_count{ 0 };
 
     /// @brief The plugin's metadata, one "key=value" pair per line.
@@ -39,21 +39,21 @@ namespace {
         "version=1.0";
 }
 
-/// @brief The plugin's main object: an object_t that implements the IGreeter interface.
+/// @brief The plugin's main object: an object_t that implements the igreeter_t interface.
 /// @note object_t must stay the FIRST base: single-inheritance assumption — object_t is the one
 ///       meta-object base, the rest are the interfaces (meta_object_t's consteval constructor links
-///       `_super` to that base's meta-object). IGreeter is an interface because its own definition
+///       `_super` to that base's meta-object). igreeter_t is an interface because its own definition
 ///       carries make_interface (demo_interface.h); inheriting it publicly is what puts the row in
 ///       this class's table — there is no INTERFACES list.
-struct demo_plugin_object: object_t, IGreeter {
+struct demo_plugin_object_t: object_t, igreeter_t {
     OBJECT
 public:
-    demo_plugin_object() {
+    demo_plugin_object_t() {
         g_init_count.fetch_add(1, std::memory_order_relaxed);
     }
 
     int magic() const override {
-        return IGreeter::magic_number;
+        return igreeter_t::magic_number;
     }
 
     std::string greet() const override {
@@ -118,20 +118,20 @@ private:
     /// @brief The plugin-owned property: both its storage and its binding closure live in the DLL.
     property_t _bound{ any_t(0) };
 
-    /// @brief How many times _bound's closure ran (exposed through IGreeter::bound_evaluations()).
+    /// @brief How many times _bound's closure ran (exposed through igreeter_t::bound_evaluations()).
     int _bound_evaluations = 0;
 
     /// @brief The plain value the binding closure reads (source_value()).
     int _source = 1;
 };
-META_OBJECT(demo_plugin_object);
+META_OBJECT(demo_plugin_object_t);
 
 extern "C" {
 /// @brief Return the plugin's main object (the loader caches the pointer).
 /// @note Function-local static: the object is constructed on the first call, which is after the host
 ///       has created its core_application, and destroyed if/when the DLL is really unloaded.
 DEMO_PLUGIN_EXPORT object_t* metaobject_plugin_instance() {
-    static demo_plugin_object instance;
+    static demo_plugin_object_t instance;
     return &instance;
 }
 

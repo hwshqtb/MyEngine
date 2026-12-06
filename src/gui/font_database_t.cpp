@@ -7,9 +7,9 @@
 #include <utility>
 #include <vector>
 
-#include "detail/builtin_font_engine.h"
+#include "detail/builtin_font_engine_t.h"
 #include "fallback_font_engine.h"
-#include "win32_font_engine.h"
+#include "win32_font_engine_t.h"
 
 namespace hwshqtb::gui {
     font_database_t& font_database_t::instance() noexcept {
@@ -19,7 +19,7 @@ namespace hwshqtb::gui {
     }
 
     font_database_t::font_database_t():
-        _builtin(std::make_unique<detail::builtin_font_engine>()) {
+        _builtin(std::make_unique<detail::builtin_font_engine_t>()) {
         // The default family is the face the system uses for its own chrome, so application text looks
         // native without any configuration. When the platform cannot answer (or has no font backend at
         // all) the built-in bitmap face is the default instead, and text still appears.
@@ -34,7 +34,7 @@ namespace hwshqtb::gui {
     font_database_t::~font_database_t() = default;
 
     std::string_view font_database_t::builtin_family() noexcept {
-        return detail::builtin_font_engine::family_name;
+        return detail::builtin_font_engine_t::family_name;
     }
 
     void font_database_t::set_default_family(std::string_view family) {
@@ -83,20 +83,16 @@ namespace hwshqtb::gui {
             // no CJK glyphs, and the system face usually does), then the built-in bitmap face as the
             // last resort — which is also the owner of the missing-glyph box (glyph index 0).
             std::vector<font_engine_t*> chain;
-            auto primary = std::make_unique<detail::win32_font_engine>(family, pixel_size);
+            auto primary = std::make_unique<detail::win32_font_engine_t>(family, pixel_size);
             chain.push_back(primary.get());
             _owned.push_back(std::move(primary));
             const std::string system_family = detail::system_default_family();
             if (!system_family.empty() && system_family != family) {
-                auto secondary = std::make_unique<detail::win32_font_engine>(system_family, pixel_size);
+                auto secondary = std::make_unique<detail::win32_font_engine_t>(system_family, pixel_size);
                 chain.push_back(secondary.get());
                 _owned.push_back(std::move(secondary));
             }
             chain.push_back(_builtin.get());
-            if (chain.size() == 1) {
-                _resolved.emplace(key, chain.front());
-                return chain.front();
-            }
             auto composite = std::make_unique<detail::fallback_font_engine_t>(std::move(chain));
             font_engine_t* const resolved = composite.get();
             _owned.push_back(std::move(composite));

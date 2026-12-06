@@ -37,12 +37,11 @@ namespace hwshqtb::ui {
     ///    consumed even when the value cannot move;
     ///  - disabled: consumes nothing.
     ///
-    /// @par State changes versus the frame's event
-    /// The setters announce a real state change with value_changed(int) — the SAME signal the control
-    /// emits for the user's own actions — and they never raise the User property. value_changed (the
-    /// User event) is true only on the frame the CONTROL changed the value (a drag, a groove page or a
-    /// keyboard step). The two channels answer different questions: the signal is a state
-    /// notification from any origin, the User event is the interaction result.
+    /// @par State changes and the USER property
+    /// value is the persistent state and carries the USER trait: the immediate host's control()
+    /// returns the current value, and because the property is writable the host snapshots and
+    /// restores it across passes. value_changed(int) announces every real change of the stored
+    /// value, whatever its origin (a drag, a groove page, a keyboard step or set_value()).
     ///
     /// @par Painting and size
     /// The groove is the whole rectangle and the handle lies inside it; both are drawn by
@@ -70,23 +69,23 @@ namespace hwshqtb::ui {
         /// @brief Install the value range and clamp the current value into it.
         /// @param minimum The lower bound.
         /// @param maximum The upper bound; when it is smaller than @p minimum the two are swapped.
-        /// @note Emits value_changed() when the clamp moves the stored value, and never raises the
-        ///       User event (the caller owns this write).
+        /// @note Emits value_changed() when the clamp moves the stored value.
         void set_range(int minimum, int maximum);
 
         /// @brief The current value (always inside [minimum(), maximum()]).
         /// @note The `value` property; the writer is set_value() and the notifier is value_changed().
+        /// @note The property carries the USER trait: the immediate host's control() returns the
+        ///       current value, and a writable USER property is what the host snapshots across passes.
         /// @note The immediate host restores this property through set_value(), before a caller can
         ///       install a non-default range, so a stored value outside the DEFAULT range is clamped
         ///       to it. A caller with another range must set the range and re-feed the value every
         ///       pass; set_range() afterwards only clamps the value it already sees.
-        [[= ::hwshqtb::metaobject::make_property("value", "set_value", "value_changed")]]
+        [[= ::hwshqtb::metaobject::make_property("value", "set_value", "value_changed", "", ::hwshqtb::metaobject::property_trait_flag::USER)]]
         int value() const;
 
         /// @brief Set the value, clamped into [minimum(), maximum()].
         /// @param value The new value.
-        /// @note Emits value_changed() when the value actually changes (a state notification) and
-        ///       never raises the User event: the caller's write is not a user action.
+        /// @note Emits value_changed() when the value actually changes (a state notification).
         void set_value(int value);
 
         /// @brief The Page Up / Page Down step (10 by default).
@@ -110,26 +109,23 @@ namespace hwshqtb::ui {
         /// @param orientation The new orientation (vertical by default).
         void set_orientation(orientation_enum orientation);
 
-        /// @brief Whether this frame changed the value by the CONTROL's own action.
-        /// @return true only on a frame where a drag, a groove page or a keyboard step changed the
-        ///         value; false otherwise (including frames whose value was written through the
-        ///         setters).
-        /// @note The class's User property (property_trait_flag::USER): the immediate host's control()
-        ///       returns exactly this value.
-        [[= ::hwshqtb::metaobject::make_property("value_changed", "", "", "", ::hwshqtb::metaobject::property_trait_flag::USER)]]
-        bool value_changed() const;
-
         /// @brief The natural size from the style alone.
         /// @return Horizontal: {SCROLL_BAR_LENGTH, SCROLL_BAR_THICKNESS}; vertical: the two swapped.
         ::hwshqtb::gui::extent_t size_hint() const override;
 
-        /// @brief Drive the drag/page/keyboard state machine one frame.
-        /// @param in The input snapshot, in this widget's local coordinates (the host maps it).
-        /// @return true while the bar owns the input: on the press, on every dragged frame, on the
-        ///         release, and on a recognised key while it holds the focus. Disabled: false.
-        bool interact(const ::hwshqtb::gui::interaction_t& in) override;
+        /// @brief Drive the pointer half of the drag/page state machine (press, drag, release).
+        /// @param event The pointer step; event->pointer().position is in this widget's coordinates.
+        /// @note The accept bit answers whether the bar owns the input: on the press, on every dragged
+        ///       frame (even outside the bar) and on the release. A disabled bar consumes nothing.
+        void device_event(::hwshqtb::gui::device_event_t* event) override;
 
-        /// @brief Emitted when the control itself changed the value.
+        /// @brief Drive the keyboard half of the value state machine (arrows, pages, Home/End).
+        /// @param event The input step; event->input() carries the key payload.
+        /// @note The accept bit answers whether the bar owns a recognised key while it holds the
+        ///       focus. A disabled bar consumes nothing.
+        void input_event(::hwshqtb::gui::input_event_t* event) override;
+
+        /// @brief Emitted when the value actually changes.
         /// @param value The new value.
         SIGNAL(void value_changed(int value) const)
 
@@ -161,10 +157,6 @@ namespace hwshqtb::ui {
         /// @brief The value a handle starting at @p start represents (rounded, clamped).
         int value_from_handle_start(int start) const;
 
-        /// @brief Apply a value the CONTROL produced: clamp, then announce the real change only.
-        /// @param value The wanted value.
-        void set_value_from_user(int value);
-
         /// @brief The lower bound of the value range.
         int _minimum = 0;
         /// @brief The upper bound of the value range (never below _minimum).
@@ -177,14 +169,16 @@ namespace hwshqtb::ui {
         int _single_step = 1;
         /// @brief The axis the handle travels along.
         orientation_enum _orientation = orientation_enum::VERTICAL;
-        /// @brief Whether the pointer was inside this control in the last interact().
+        /// @brief Whether the pointer was inside this control in the last device_event().
         bool _hovered = false;
         /// @brief Whether a press on the handle started a drag that has not ended yet.
         bool _dragging = false;
+        /// @brief Whether the press this control consumed is still held (its own down appearance).
+        /// @note The framework keeps no generic press state: the press/release edges arrive in the
+        ///       device_event_t, and the down look is presentation state of this control.
+        bool _down = false;
         /// @brief Where inside the handle the drag started (long-axis pixels, may be negative).
         int _drag_offset = 0;
-        /// @brief Whether this frame changed the value (the User property).
-        bool _value_changed = false;
     };
 }
 

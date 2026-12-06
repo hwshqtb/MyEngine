@@ -58,13 +58,8 @@ namespace hwshqtb::metaobject {
                           std::span<const Entry> entries,
                           std::string_view key,
                           const KeyOf& key_of) noexcept {
-            const std::uint64_t slot = table.find(key);
-            if (slot == static_cast<std::uint64_t>(-1)
-                || static_cast<std::size_t>(slot) >= entries.size()) {
-                return index_npos;
-            }
-            const Entry& entry = entries[static_cast<std::size_t>(slot)];
-            return (key_of(entry) == key) ? static_cast<index_t>(slot) : index_npos;
+            const std::uint64_t slot = detail::verified_lookup(table, entries, key, key_of);
+            return slot == detail::hashtable_t::npos ? index_npos : static_cast<index_t>(slot);
         }
 
         /// @brief Local slot of a normalised signature in one class's own function table.

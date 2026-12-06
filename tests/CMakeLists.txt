@@ -8,6 +8,6 @@ add_subdirectory(qt-port)
 # H1/H2: the GUI layer — value types (geometry / colour) and the paint seam (image / painter).
 add_subdirectory(gui-test)
 
-# W1/W2: the ui layer — widget_t / widget_window_t, the painter prerequisites (translate, clip,
+# W1/W2: the ui layer — widget_t / widget_world_t, the painter prerequisites (translate, clip,
 # save/restore) and the layouts. Offscreen only, like gui-test.
 add_subdirectory(ui-test)

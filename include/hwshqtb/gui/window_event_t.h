@@ -2,8 +2,9 @@
 #define HWSHQTB__GUI__WINDOW_EVENT_H
 
 /// @file window_event_t.h
-/// @brief The queued window events resize_event_t, move_event_t and expose_event_t
-///        (the QResizeEvent / QMoveEvent / QExposeEvent family).
+/// @brief The queued window events resize_event_t, move_event_t and expose_event_t (the
+///        QResizeEvent / QMoveEvent / QExposeEvent family), plus the two event forms of one input
+///        step: the device-plane device_event_t and the plane-less input_event_t.
 
 #include "hwshqtb/gui/export.h"
 #include "hwshqtb/gui/geometry.h"
@@ -12,16 +13,17 @@
 
 namespace hwshqtb::gui {
     class painter_t;
-    struct interaction_t;
+    struct pointer_t;
+    struct input_t;
 
     /// @brief A paint pass is due: draw @c damage through @c painter (QPaintEvent equivalent).
     ///
     /// @par One type for both layers
     /// This is THE paint event. It lives in the gui layer because its payload is a `painter_t` and a
-    /// region, and both belong to this layer; the ui layer REUSES it for its item passes (it inherits
-    /// `ui::ui_event_t` there, which refines the type code to UI_PAINT). There is deliberately no
-    /// second, per-layer paint event: a host that composes a window AND paints items would have to
-    /// disambiguate two identically purposed types.
+    /// region, and both belong to this layer; the ui layer REUSES the same type for its item passes
+    /// (the painter is translated into the item and the type code stays the plain PAINT code). There
+    /// is deliberately no second, per-layer paint event: a host that composes a window AND paints
+    /// items would have to disambiguate two identically purposed types.
     ///
     /// @par Coordinate space
     /// The region is in the coordinate space of the DEVICE the painter was built for: window pixels
@@ -57,27 +59,95 @@ namespace hwshqtb::gui {
         ::hwshqtb::gui::region_t _damage;
     };
 
-    /// @brief One input step reached the window (the payload the window converts and forwards).
+    /// @brief The pointer state on a device plane reached a receiver (the device-plane half of one
+    ///        input step).
+    ///
+    /// @par Device plane versus input plane
+    /// This event is the COUNTERPART of paint_event_t: a paint event writes the device plane through
+    /// a painter, a device event reads the pointer state ON that plane. Its payload is the pointer
+    /// state (gui::pointer_t), never the device itself: the device (gui::device_t) is the drawing
+    /// target, while this event says where its input device points.
+    ///
+    /// @par What it does NOT carry
+    /// No key, no text and no wheel: those have no plane, so they travel in input_event_t instead. One
+    /// input step produces exactly one of the two events, never a mixed payload: the session that
+    /// splits the raw window step decides which one it is.
     ///
     /// @par Why a reference, not a copy
-    /// `interaction_t` is a value type (an input SNAPSHOT, not an event of its own), so this event
-    /// carries a reference to the window's converted step rather than owning a copy: the step lives on
-    /// the caller's stack for exactly as long as the dispatch.
-    class HWSHQTB_GUI_EXPORT interact_event_t final: public ::hwshqtb::metaobject::event_t {
+    /// pointer_t is a small value type (an input SNAPSHOT, not an event of its own), so this event
+    /// carries a reference to the session's split payload rather than owning a copy: the payload lives
+    /// on the caller's stack for exactly as long as the dispatch.
+    ///
+    /// @par Accepted or not
+    /// An event has no return value, so the receiver's answer travels back in the event itself:
+    /// a handler that consumed the step calls accept(), and the caller reads is_accepted() after
+    /// send_event() returned. This is what replaces the old single input entry's return value.
+    /// @warning The event borrows its payload and therefore cannot be posted: it is only meaningful
+    ///          during the synchronous dispatch it was constructed for.
+    class HWSHQTB_GUI_EXPORT device_event_t final: public ::hwshqtb::metaobject::event_t {
     public:
-        /// @brief Construct for @p step.
-        /// @param step The converted step, in the pixel space.
-        /// @note noexcept.
-        explicit interact_event_t(const interaction_t& step) noexcept;
+        /// @brief Construct for @p pointer.
+        /// @param pointer The pointer state, in the coordinates of the receiver it is delivered to.
+        /// @note noexcept. The event starts NOT accepted; a receiver calls accept() when it consumed it.
+        explicit device_event_t(const pointer_t& pointer) noexcept;
 
-        /// @brief The input step, in the pixel space.
-        /// @return The step given at construction.
+        /// @brief The pointer state of this step.
+        /// @return The payload given at construction, in the receiver's coordinates.
         /// @note noexcept.
-        const interaction_t& step() const noexcept;
+        const pointer_t& pointer() const noexcept;
+
+        /// @brief Record that the receiver consumed this step.
+        /// @note noexcept.
+        void accept() noexcept;
+
+        /// @brief Whether the receiver consumed this step.
+        /// @return true after accept(); false by default.
+        /// @note noexcept.
+        bool is_accepted() const noexcept;
 
     private:
-        /// @brief The window's converted step; borrowed for the dispatch only.
-        const interaction_t& _step;
+        /// @brief The session's split pointer state; borrowed for the dispatch only.
+        const pointer_t& _pointer;
+    };
+
+    /// @brief The plane-less input (key/text/wheel/modifiers) reached a receiver (the input-plane
+    ///        half of one input step).
+    ///
+    /// @par No position
+    /// The payload is gui::input_t: a key identity, committed text, a scalar wheel delta and the
+    /// modifier level. None of it is a point on a device plane, so the event carries no coordinates at
+    /// all. WHICH item it reaches is a routing decision, not part of the payload: keys and text go to
+    /// the focus item, the wheel goes to the item the pointer is over.
+    ///
+    /// @par Accepted or not
+    /// Same contract as device_event_t: the receiver calls accept() when it consumed the step, and the
+    /// session reads is_accepted() after the synchronous dispatch. A key the focus item does not
+    /// consume stays available to the session's own fallback (Tab moves the focus).
+    /// @warning The event borrows its payload and therefore cannot be posted.
+    class HWSHQTB_GUI_EXPORT input_event_t final: public ::hwshqtb::metaobject::event_t {
+    public:
+        /// @brief Construct for @p input.
+        /// @param input The plane-less input of this step.
+        /// @note noexcept. The event starts NOT accepted; a receiver calls accept() when it consumed it.
+        explicit input_event_t(const input_t& input) noexcept;
+
+        /// @brief The plane-less input of this step.
+        /// @return The payload given at construction.
+        /// @note noexcept.
+        const input_t& input() const noexcept;
+
+        /// @brief Record that the receiver consumed this step.
+        /// @note noexcept.
+        void accept() noexcept;
+
+        /// @brief Whether the receiver consumed this step.
+        /// @return true after accept(); false by default.
+        /// @note noexcept.
+        bool is_accepted() const noexcept;
+
+    private:
+        /// @brief The session's split input state; borrowed for the dispatch only.
+        const input_t& _input;
     };
 
     /// @brief The window is closing (the user asked for it, or close() was called).
@@ -106,8 +176,8 @@ namespace hwshqtb::gui {
     /// Qt names this pair `enterEvent` / `leaveEvent` and carries them on the WIDGET, because a window
     /// system reports the pointer position and the framework decides what it left. This layer keeps the
     /// same name for the same reason: "leave" is the concept, and "the pointer" is who left.
-    /// @note Pair of `event_type_enum::ENTER`; a window reports both as core event codes, because the
-    ///       pointer crossing the client area is a window-system fact, not a ui state change.
+    /// @note The window reports the crossing as the core event code LEAVE; the gui layer has no
+    ///       enter event, so this is not paired with one.
     /// @note No payload: Qt's leaveEvent carries a bare QEvent too; the position is already in
     ///       input_state().
     class HWSHQTB_GUI_EXPORT leave_event_t final: public ::hwshqtb::metaobject::event_t {

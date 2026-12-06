@@ -52,7 +52,7 @@ namespace hwshqtb::ui {
     /// rect() minus the strips of the VISIBLE scroll bars.
     ///
     /// @par The bars
-    /// The two bars are ordinary child items of this view, so the router hit-tests and drives them
+    /// The two bars are ordinary child items of this view, so the world hit-tests and drives them
     /// like any other control. The base scrolls the wheel and the keyboard (while this view holds the
     /// focus); subclasses keep their own input contract.
     ///
@@ -75,7 +75,7 @@ namespace hwshqtb::ui {
         /// @param content The new content; nullptr removes the content (the previous one is deleted).
         /// @note The previous content is DELETED. This view and its scroll bars are rejected (the
         ///       call is ignored).
-        void set_content(item_t* content) override;
+        void set_content(item2d_t* content) override;
 
         /// @brief The extent both scroll ranges are derived from.
         /// @return The content's effective_size_hint(), or {0, 0} without a content.
@@ -109,7 +109,7 @@ namespace hwshqtb::ui {
         /// @brief Scroll so @p item (the content or one of its descendants) is fully visible.
         /// @param item The item to reveal; nullptr or an item outside the content is ignored.
         /// @note Only the scroll offset changes; the item's geometry is not touched.
-        void ensure_visible(item_t* item);
+        void ensure_visible(item2d_t* item);
 
         /// @brief The body: rect() minus the strips of the visible scroll bars.
         /// @return The area the content may occupy, in this widget's coordinates.
@@ -128,10 +128,12 @@ namespace hwshqtb::ui {
         /// @note Independent of the content: a scroll view may shrink to the bars and scroll.
         ::hwshqtb::gui::extent_t minimum_size_hint() const override;
 
-        /// @brief Drive the wheel and the keyboard; mouse steps belong to the bars and the content.
-        /// @param in The input snapshot, in this view's local coordinates.
-        /// @return true when the view consumed the step; false otherwise, so the step keeps bubbling.
-        bool interact(const ::hwshqtb::gui::interaction_t& in) override;
+        /// @brief Drive the wheel and the keyboard (the event form of input()); pointer steps belong
+        ///        to the bars and the content.
+        /// @param event The input step; event->input() carries the key/wheel payload.
+        /// @note The accept bit answers whether the view consumed the step; when it stays false the
+        ///       step keeps bubbling.
+        void input_event(::hwshqtb::gui::input_event_t* event) override;
 
     protected:
         /// @brief Draw the frame and the content, then the item children (the content skipped).
@@ -145,7 +147,7 @@ namespace hwshqtb::ui {
         ///       destination, ranges, source) is then re-derived from the new rectangle.
         /// @note Hidden from the meta-info like the base hook.
         [[= ::hwshqtb::metaobject::make_hidden()]]
-        void geometry_change_event(geometry_change_event_t* event) override;
+        void geometry_event(geometry_event_t* event) override;
 
         /// @brief Recompute the bars, the destination, the ranges and the source rectangle.
         /// @note Idempotent and guarded against re-entrancy: a bar is only written when its value

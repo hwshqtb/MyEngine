@@ -1,4 +1,4 @@
-/// @file win32_font_engine.cpp
+/// @file win32_font_engine_t.cpp
 /// @brief The GDI font engine. Every Win32 type and header lives in this translation unit.
 ///
 /// @par The five measured facts this file is built on
@@ -12,7 +12,7 @@
 /// 5. GGO_GRAY4_BITMAP reports coverage in 0..16, so expanding to the interface's 8-bit alpha is
 ///    value * 255 / 16.
 
-#include "win32_font_engine.h"
+#include "win32_font_engine_t.h"
 
 #include <cstddef>
 #include <map>
@@ -74,7 +74,7 @@ namespace hwshqtb::gui::detail {
         }
     }
 
-    struct win32_font_engine::impl {
+    struct win32_font_engine_t::impl_t {
         /// @brief The memory DC every GDI call goes through.
         HDC dc = nullptr;
         /// @brief The selected face.
@@ -97,7 +97,7 @@ namespace hwshqtb::gui::detail {
         /// @brief Set when the DC or the face could not be created: every answer is then "no glyph".
         bool failed = false;
 
-        ~impl() {
+        ~impl_t() {
             if (dc != nullptr) {
                 if (font != nullptr) {
                     (void)SelectObject(dc, GetStockObject(SYSTEM_FONT));
@@ -131,11 +131,11 @@ namespace hwshqtb::gui::detail {
         return height > 0 ? height : 0;
     }
 
-    win32_font_engine::win32_font_engine(std::string_view family, int pixel_size):
-        _impl(std::make_unique<impl>()) {
+    win32_font_engine_t::win32_font_engine_t(std::string_view family, int pixel_size):
+        _impl(std::make_unique<impl_t>()) {
         const std::string requested = family.empty() ? system_default_family() : std::string(family);
         if (requested.empty()) {
-            throw std::runtime_error("win32_font_engine: no face name");
+            throw std::runtime_error("win32_font_engine_t: no face name");
         }
         int height = pixel_size > 0 ? pixel_size : system_default_pixel_size();
         if (height <= 0) {
@@ -148,7 +148,7 @@ namespace hwshqtb::gui::detail {
         _impl->dc = CreateCompatibleDC(nullptr);
         if (_impl->dc == nullptr) {
             _impl->failed = true;
-            throw std::runtime_error("win32_font_engine: CreateCompatibleDC failed");
+            throw std::runtime_error("win32_font_engine_t: CreateCompatibleDC failed");
         }
         // One logical unit is one pixel, so a requested pixel height is a pixel height.
         (void)SetMapMode(_impl->dc, MM_TEXT);
@@ -159,17 +159,17 @@ namespace hwshqtb::gui::detail {
                                   DEFAULT_PITCH | FF_DONTCARE, wide_face.c_str());
         if (_impl->font == nullptr) {
             _impl->failed = true;
-            throw std::runtime_error("win32_font_engine: CreateFontW failed for " + requested);
+            throw std::runtime_error("win32_font_engine_t: CreateFontW failed for " + requested);
         }
         HGDIOBJ const previous = SelectObject(_impl->dc, _impl->font);
         if (previous == nullptr || previous == HGDI_ERROR) {
             _impl->failed = true;
-            throw std::runtime_error("win32_font_engine: SelectObject failed for " + requested);
+            throw std::runtime_error("win32_font_engine_t: SelectObject failed for " + requested);
         }
         TEXTMETRICW metrics{};
         if (!GetTextMetricsW(_impl->dc, &metrics)) {
             _impl->failed = true;
-            throw std::runtime_error("win32_font_engine: GetTextMetricsW failed for " + requested);
+            throw std::runtime_error("win32_font_engine_t: GetTextMetricsW failed for " + requested);
         }
         _impl->ascent = metrics.tmAscent;
         _impl->descent = metrics.tmDescent;
@@ -182,29 +182,29 @@ namespace hwshqtb::gui::detail {
         }
     }
 
-    win32_font_engine::~win32_font_engine() = default;
+    win32_font_engine_t::~win32_font_engine_t() = default;
 
-    int win32_font_engine::ascent() const noexcept {
+    int win32_font_engine_t::ascent() const noexcept {
         return _impl->ascent;
     }
 
-    int win32_font_engine::descent() const noexcept {
+    int win32_font_engine_t::descent() const noexcept {
         return _impl->descent;
     }
 
-    int win32_font_engine::leading() const noexcept {
+    int win32_font_engine_t::leading() const noexcept {
         return _impl->leading;
     }
 
-    std::string_view win32_font_engine::face_name() const noexcept {
+    std::string_view win32_font_engine_t::face_name() const noexcept {
         return _impl->face;
     }
 
-    int win32_font_engine::pixel_size() const noexcept {
+    int win32_font_engine_t::pixel_size() const noexcept {
         return _impl->pixel_size;
     }
 
-    int win32_font_engine::advance(std::uint32_t glyph) const noexcept {
+    int win32_font_engine_t::advance(std::uint32_t glyph) const noexcept {
         if (_impl->failed) {
             return 0;
         }
@@ -221,7 +221,7 @@ namespace hwshqtb::gui::detail {
         return result;
     }
 
-    bool win32_font_engine::glyph_index(char32_t codepoint, std::uint32_t& glyph) const noexcept {
+    bool win32_font_engine_t::glyph_index(char32_t codepoint, std::uint32_t& glyph) const noexcept {
         if (_impl->failed) {
             return false;
         }
@@ -243,7 +243,7 @@ namespace hwshqtb::gui::detail {
         return true;
     }
 
-    bool win32_font_engine::glyph_bitmap(std::uint32_t glyph, glyph_bitmap_t& out) const {
+    bool win32_font_engine_t::glyph_bitmap(std::uint32_t glyph, glyph_bitmap_t& out) const {
         if (_impl->failed) {
             return false;
         }
@@ -323,7 +323,7 @@ namespace hwshqtb::gui::detail {
         struct unsupported_impl_t { };
     }
 
-    struct win32_font_engine::impl: unsupported_impl_t { };
+    struct win32_font_engine_t::impl_t: unsupported_impl_t { };
 
     std::string system_default_family() {
         return {};
@@ -333,42 +333,42 @@ namespace hwshqtb::gui::detail {
         return 0;
     }
 
-    win32_font_engine::win32_font_engine(std::string_view, int):
-        _impl(std::make_unique<impl>()) {
-        throw std::runtime_error("win32_font_engine: no platform font backend on this platform");
+    win32_font_engine_t::win32_font_engine_t(std::string_view, int):
+        _impl(std::make_unique<impl_t>()) {
+        throw std::runtime_error("win32_font_engine_t: no platform font backend on this platform");
     }
 
-    win32_font_engine::~win32_font_engine() = default;
+    win32_font_engine_t::~win32_font_engine_t() = default;
 
-    int win32_font_engine::ascent() const noexcept {
+    int win32_font_engine_t::ascent() const noexcept {
         return 0;
     }
 
-    int win32_font_engine::descent() const noexcept {
+    int win32_font_engine_t::descent() const noexcept {
         return 0;
     }
 
-    int win32_font_engine::leading() const noexcept {
+    int win32_font_engine_t::leading() const noexcept {
         return 0;
     }
 
-    int win32_font_engine::advance(std::uint32_t) const noexcept {
+    int win32_font_engine_t::advance(std::uint32_t) const noexcept {
         return 0;
     }
 
-    bool win32_font_engine::glyph_index(char32_t, std::uint32_t&) const noexcept {
+    bool win32_font_engine_t::glyph_index(char32_t, std::uint32_t&) const noexcept {
         return false;
     }
 
-    bool win32_font_engine::glyph_bitmap(std::uint32_t, glyph_bitmap_t&) const {
+    bool win32_font_engine_t::glyph_bitmap(std::uint32_t, glyph_bitmap_t&) const {
         return false;
     }
 
-    std::string_view win32_font_engine::face_name() const noexcept {
+    std::string_view win32_font_engine_t::face_name() const noexcept {
         return {};
     }
 
-    int win32_font_engine::pixel_size() const noexcept {
+    int win32_font_engine_t::pixel_size() const noexcept {
         return 0;
     }
 #endif

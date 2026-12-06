@@ -4,13 +4,13 @@
 //  1. input_state_t accumulates the delivered UTF-8 text and reset_text_input()/reset_frame() clear
 //     it; the retained router delivers a text step to the FOCUS item (not to the item under the
 //     pointer) and the immediate host replays it into its controls;
-//  2. line_edit_t: set_text is a state notification only (text_changed, never the edited commit/User
-//     event); typing inserts (replacing a selection), Backspace/Delete are boundary- and
+//  2. line_edit_t: set_text is a state notification only (text_changed, never the edited commit);
+//     typing inserts (replacing a selection), Backspace/Delete are boundary- and
 //     multi-byte-safe, the caret moves with/without Shift, Home/End, Ctrl+A, Enter/Esc signals,
 //     read-only, disabled, password mode (one placeholder per character), clear(), set_cursor_position
 //     clamping, size_hint;
-//  3. the User property `text_changed` is true only on a frame the USER edited the text; `edited` is
-//     the ordinary commit signal.
+//  3. the USER property `text` is the control's state (what the immediate host's control() returns);
+//     `edited` is the ordinary commit signal of a user edit.
 //
 // Offscreen only (image_t + painter_t); no window and no video subsystem are created.
 
@@ -36,10 +36,11 @@
 #include "hwshqtb/metaobject/object_t.h"
 #include "hwshqtb/metaobject/register_object.h"
 #include "hwshqtb/ui/im_host_t.h"
-#include "hwshqtb/ui/input_router_t.h"
+#include "hwshqtb/ui/world_t.h"
 #include "hwshqtb/ui/line_edit_t.h"
 #include "hwshqtb/ui/style_t.h"
 #include "hwshqtb/ui/widget_t.h"
+#include "step_dispatch_test.h"
 
 using namespace hwshqtb::gui;
 using namespace hwshqtb::metaobject;
@@ -60,12 +61,13 @@ void check(bool ok, const char* what, int line) {
 
 #define CHECK(...) check((__VA_ARGS__), #__VA_ARGS__, __LINE__)
 
-bool user_bool(widget_t& widget) {
+/// @brief The string_view USER property's current value of @p widget (empty when it declares none).
+std::string_view user_text(widget_t& widget) {
     const meta_property_t user = widget.meta_object()->user_property();
     if (!user.is_valid()) {
-        return false;
+        return {};
     }
-    return user.read(widget).get<bool>();
+    return user.read(widget).get<std::string_view>();
 }
 
 std::uint32_t shift_bits() {
@@ -101,13 +103,11 @@ interaction_t text_step(std::string text) {
 interaction_t move(point_t local) {
     interaction_t in;
     in.mouse = local;
-    in.hovered = true;
     return in;
 }
 
 interaction_t press_click(point_t local) {
     interaction_t in = move(local);
-    in.mouse_down = true;
     in.mouse_pressed = true;
     return in;
 }
@@ -141,12 +141,13 @@ public:
         return extent_t{ 40, 20 };
     }
 
-    bool interact(const interaction_t& in) override {
+    void input_event(input_event_t* event) override {
+        const input_t& in = event->input();
         if (in.key == 0 && !in.text_input.empty()) {
             last_text = in.text_input;
             ++text_steps;
         }
-        return false; // not consumed: the step stays observable without a click
+        // Not consumed: the step stays observable without a click.
     }
 
 protected:
@@ -155,11 +156,11 @@ protected:
 META_OBJECT(text_probe_t);
 META_REGISTER_TYPE(text_probe_t);
 
-/// @brief One line edit wired into a root and a router (the caret-focused state the tests drive).
+/// @brief One line edit wired into a root and a world (the caret-focused state the tests drive).
 struct edit_env_t {
-    widget_t root;
-    line_edit_t edit{ &root };
-    input_router_t router{ root };
+    widget_t& root = *new widget_t;
+    line_edit_t& edit = *new line_edit_t{ &root };
+    world_t world;
     int changed = 0;
     int edited = 0;
     int returns = 0;
@@ -182,7 +183,8 @@ struct edit_env_t {
                      });
         edit.connect("return_pressed() const", [this]() { ++returns; });
         edit.connect("editing_finished() const", [this]() { ++finished; });
-        router.set_focus(&edit);
+        world.add_item(&root);
+        edit.set_focused(true);
     }
 };
 
@@ -231,22 +233,23 @@ int main() {
         CHECK(state.text_input().empty());
 
         // (1a) RETAINED: the text step goes to the FOCUS item, even with the pointer elsewhere.
-        widget_t root;
-        text_probe_t probe{ &root };
+        widget_t& root = *new widget_t;
+        text_probe_t& probe = *new text_probe_t{ &root };
         root.set_geometry(rect_t{ 0, 0, 100, 100 });
         probe.set_geometry(rect_t{ 0, 0, 40, 20 });
-        input_router_t router{ root };
+        world_t world;
+        world.add_item(&root);
         text_probe_t::reset();
         interaction_t in = text_step("ab");
         in.mouse = point_t{ 5, 5 };     // over the probe, but the probe is not focused
-        CHECK(!router.dispatch(in));
+        CHECK(!world.dispatch_input(in));
         CHECK(text_probe_t::text_steps == 0);
-        router.set_focus(&probe);
+        world.set_focus(&probe);
         in.mouse = point_t{ 500, 500 }; // outside the whole tree: the focus target still gets it
-        CHECK(!router.dispatch(in));
+        CHECK(!world.dispatch_input(in));
         CHECK(text_probe_t::text_steps == 1);
         CHECK(text_probe_t::last_text == "ab");
-        (void)router.dispatch(in);      // a second step is delivered independently
+        (void)world.dispatch_input(in);      // a second step is delivered independently
         CHECK(text_probe_t::text_steps == 2);
 
         // (1b) IMMEDIATE: the batch replay copies the step's text into the control's input.
@@ -256,10 +259,10 @@ int main() {
         im_host_t host;
         host.set_geometry(rect_t{ 0, 0, 100, 60 });
         host.set_frame_handler([](im_host_t& driven) { (void)driven.control("text_probe_t", "p"); });
-        host.render(painter);
+        paint_tree(host, painter, region_t{ painter.clip_rect() });
         text_probe_t::reset();
-        CHECK(host.interact(text_step("cd")));
-        host.render(painter);
+        CHECK(dispatch_step(host, text_step("cd")));
+        paint_tree(host, painter, region_t{ painter.clip_rect() });
         CHECK(text_probe_t::text_steps == 1);
         CHECK(text_probe_t::last_text == "cd");
         painter.end();
@@ -268,13 +271,13 @@ int main() {
         // step lands in it — the "click, then type" path a real user takes (no programmatic
         // set_focus() in between).
         edit_env_t clicked;
-        clicked.router.set_focus(nullptr);
-        CHECK(clicked.router.focus_item() == nullptr);
-        CHECK(!clicked.edit.has_focus());
-        CHECK(!clicked.router.dispatch(press_click(point_t{ 5, 5 }))); // a line edit ignores the mouse
-        CHECK(clicked.router.focus_item() == &clicked.edit);
-        CHECK(clicked.edit.has_focus());
-        CHECK(clicked.router.dispatch(text_step("OK")));
+        clicked.world.set_focus(nullptr);
+        CHECK(clicked.world.focus_item() == nullptr);
+        CHECK(!clicked.edit.focused());
+        CHECK(!clicked.world.dispatch_input(press_click(point_t{ 5, 5 }))); // a line edit ignores the mouse
+        CHECK(clicked.world.focus_item() == &clicked.edit);
+        CHECK(clicked.edit.focused());
+        CHECK(clicked.world.dispatch_input(text_step("OK")));
         CHECK(clicked.edit.text() == "OK");
         CHECK(clicked.edit.cursor_position() == 2);
         CHECK(clicked.edited == 1);
@@ -301,7 +304,8 @@ int main() {
         CHECK(edit.echo_mode() == echo_mode_enum::NORMAL);
         CHECK(!edit.is_read_only());
         CHECK(line_edit_t::static_meta_object.user_property().is_valid());
-        CHECK(line_edit_t::static_meta_object.user_property().name() == "text_changed");
+        CHECK(line_edit_t::static_meta_object.user_property().name() == "text");
+        CHECK(line_edit_t::static_meta_object.user_property().is_writable()); // state: snapshotted
         CHECK(edit.size_hint()
               == extent_t{ style.pixel_metric(pixel_metric_enum::LINE_EDIT_WIDTH),
                            metrics.line_height() + 2 * vertical });
@@ -312,10 +316,10 @@ int main() {
         CHECK(edit.cursor_position() == 3);       // the caret moves to the end
         CHECK(env.changed == 1 && env.last_changed == "abc");
         CHECK(env.edited == 0);                   // NEVER the edited commit from the setter
-        CHECK(!env.edit.text_changed());          // ... and never the User event
-        CHECK(!user_bool(edit));
+        CHECK(user_text(edit) == "abc");          // the USER property IS the state
         edit.set_text("abc");                     // no real change: no signal
         CHECK(env.changed == 1);
+        CHECK(user_text(edit) == edit.text());    // the USER property IS the state
         edit.set_text("abcdefghijklmn");           // 14 glyphs: wider than the LINE_EDIT_WIDTH floor
         CHECK(env.changed == 2);
         CHECK(edit.size_hint().width() == 14 * metrics.advance(' ') + 2 * padding);
@@ -329,15 +333,14 @@ int main() {
         edit_env_t env;
         line_edit_t& edit = env.edit;
         edit.set_text("abc");
-        CHECK(edit.interact(text_step("de")));
+        CHECK(dispatch_step(edit, text_step("de")));
         CHECK(edit.text() == "abcde");
         CHECK(edit.cursor_position() == 5);
         CHECK(env.changed == 2);
         CHECK(env.edited == 1 && env.last_edited == "abcde");
-        CHECK(edit.text_changed());
-        CHECK(user_bool(edit));
-        CHECK(!edit.interact(move(point_t{ 1, 1 }))); // the next driven frame clears the event
-        CHECK(!edit.text_changed());
+        CHECK(user_text(edit) == "abcde");
+        CHECK(!dispatch_step(edit, move(point_t{ 1, 1 }))); // a driven frame without an edit
+        CHECK(user_text(edit) == "abcde");          // ... changes no state
         CHECK(env.edited == 1);
 
         // The text channel is the ONLY source of characters: a printable key code is not text.
@@ -346,57 +349,57 @@ int main() {
         // may still need).
         const int changed_before_key = env.changed;
         const int edited_before_key = env.edited;
-        CHECK(!edit.interact(key_press('z')));
+        CHECK(!dispatch_step(edit, key_press('z')));
         CHECK(edit.text() == "abcde");
         CHECK(edit.cursor_position() == 5);
-        CHECK(!edit.interact(key_release('z')));
+        CHECK(!dispatch_step(edit, key_release('z')));
         CHECK(edit.text() == "abcde");
         CHECK(env.changed == changed_before_key && env.edited == edited_before_key);
-        CHECK(!edit.text_changed());
+        CHECK(user_text(edit) == "abcde");
 
         // Insert in the middle.
         edit.set_cursor_position(2);
-        CHECK(edit.interact(text_step("X")));
+        CHECK(dispatch_step(edit, text_step("X")));
         CHECK(edit.text() == "abXcde");
         CHECK(edit.cursor_position() == 3);
 
         // An input method commits WHOLE code points and the control accepts every one of them: the FONT
-        // decides what it can draw, not what the text model may hold. This used to be filtered down to
-        // "printable ASCII only", so a Chinese commit was dropped and the IME looked broken.
+        // decides what it can draw, not what the text model may hold. A printable-ASCII-only filter would
+        // drop a Chinese commit and make the IME look broken.
         edit.set_text("");
-        CHECK(edit.interact(text_step("\xE9\x92\xB1")));           // 钱, three bytes, one code point
+        CHECK(dispatch_step(edit, text_step("\xE9\x92\xB1")));           // 钱, three bytes, one code point
         CHECK(edit.text() == "\xE9\x92\xB1");
         CHECK(edit.cursor_position() == 3);                        // the caret is a BYTE index
-        CHECK(edit.interact(text_step("ab")));
+        CHECK(dispatch_step(edit, text_step("ab")));
         CHECK(edit.text() == "\xE9\x92\xB1" "ab");
         CHECK(edit.cursor_position() == 5);
         // Editing works on code-point boundaries: one Backspace removes the whole character, never a
         // third of it.
-        CHECK(edit.interact(key_press(interaction_t::backspace_key)));
+        CHECK(dispatch_step(edit, key_press(interaction_t::backspace_key)));
         CHECK(edit.text() == "\xE9\x92\xB1" "a");
-        CHECK(edit.interact(key_press(interaction_t::backspace_key)));
+        CHECK(dispatch_step(edit, key_press(interaction_t::backspace_key)));
         CHECK(edit.text() == "\xE9\x92\xB1");
         CHECK(edit.cursor_position() == 3);
-        CHECK(edit.interact(key_press(interaction_t::backspace_key)));
+        CHECK(dispatch_step(edit, key_press(interaction_t::backspace_key)));
         CHECK(edit.text().empty());
         CHECK(edit.cursor_position() == 0);
         // Control characters are the one thing that is NOT text: they would corrupt the single-line layout.
         // The step is still this control's (it owns the text channel while it has the focus), but it
         // inserts nothing.
-        CHECK(edit.interact(text_step("\x01")));
+        CHECK(dispatch_step(edit, text_step("\x01")));
         CHECK(edit.text().empty());
         CHECK(edit.cursor_position() == 0);
 
         // Shift+Right twice selects "he"; typing replaces the selection.
         edit.set_text("hello");
         edit.set_cursor_position(0);
-        CHECK(edit.interact(key_press(interaction_t::right_key, shift_bits())));
-        (void)edit.interact(key_release(interaction_t::right_key, shift_bits()));
-        CHECK(edit.interact(key_press(interaction_t::right_key, shift_bits())));
-        (void)edit.interact(key_release(interaction_t::right_key, shift_bits()));
+        CHECK(dispatch_step(edit, key_press(interaction_t::right_key, shift_bits())));
+        (void)dispatch_step(edit, key_release(interaction_t::right_key, shift_bits()));
+        CHECK(dispatch_step(edit, key_press(interaction_t::right_key, shift_bits())));
+        (void)dispatch_step(edit, key_release(interaction_t::right_key, shift_bits()));
         CHECK(edit.has_selection());
         CHECK(edit.selected_text() == "he");
-        CHECK(edit.interact(text_step("XY")));
+        CHECK(dispatch_step(edit, text_step("XY")));
         CHECK(edit.text() == "XYllo");
         CHECK(edit.cursor_position() == 2);
         CHECK(!edit.has_selection());
@@ -405,15 +408,15 @@ int main() {
         const int changed_before = env.changed;
         const int edited_before = env.edited;
         edit.set_cursor_position(0);
-        CHECK(edit.interact(key_press(interaction_t::backspace_key)));
+        CHECK(dispatch_step(edit, key_press(interaction_t::backspace_key)));
         CHECK(edit.text() == "XYllo");
         edit.set_cursor_position(edit.text().size());
-        CHECK(edit.interact(key_press(interaction_t::delete_key)));
+        CHECK(dispatch_step(edit, key_press(interaction_t::delete_key)));
         CHECK(edit.text() == "XYllo");
         CHECK(env.changed == changed_before && env.edited == edited_before);
         // A real delete in the middle still works.
         edit.set_cursor_position(2);
-        CHECK(edit.interact(key_press(interaction_t::backspace_key)));
+        CHECK(dispatch_step(edit, key_press(interaction_t::backspace_key)));
         CHECK(edit.text() == "Xllo");
     }
 
@@ -430,14 +433,14 @@ int main() {
         CHECK(edit.text().size() == 4);
         edit.set_cursor_position(2);              // inside the two-byte sequence
         CHECK(edit.cursor_position() == 1);       // ... snapped back to its start
-        CHECK(edit.interact(key_press(interaction_t::delete_key)));
+        CHECK(dispatch_step(edit, key_press(interaction_t::delete_key)));
         CHECK(edit.text() == "ab");
         CHECK(edit.cursor_position() == 1);
 
         edit.set_text(text);
         edit.set_cursor_position(3);              // after the sequence's second byte
         CHECK(edit.cursor_position() == 3);
-        CHECK(edit.interact(key_press(interaction_t::backspace_key)));
+        CHECK(dispatch_step(edit, key_press(interaction_t::backspace_key)));
         CHECK(edit.text() == "ab");
         CHECK(edit.cursor_position() == 1);
     }
@@ -450,26 +453,26 @@ int main() {
         line_edit_t& edit = env.edit;
         edit.set_text("abc");
         edit.set_cursor_position(3);
-        CHECK(edit.interact(key_press(interaction_t::left_key)));
+        CHECK(dispatch_step(edit, key_press(interaction_t::left_key)));
         CHECK(edit.cursor_position() == 2);
-        (void)edit.interact(key_release(interaction_t::left_key));
-        CHECK(edit.interact(key_press(interaction_t::home_key)));
+        (void)dispatch_step(edit, key_release(interaction_t::left_key));
+        CHECK(dispatch_step(edit, key_press(interaction_t::home_key)));
         CHECK(edit.cursor_position() == 0);
-        (void)edit.interact(key_release(interaction_t::home_key));
-        CHECK(edit.interact(key_press(interaction_t::end_key)));
+        (void)dispatch_step(edit, key_release(interaction_t::home_key));
+        CHECK(dispatch_step(edit, key_press(interaction_t::end_key)));
         CHECK(edit.cursor_position() == 3);
-        (void)edit.interact(key_release(interaction_t::end_key));
-        CHECK(edit.interact(key_press('a', control_bits()))); // Ctrl+A
+        (void)dispatch_step(edit, key_release(interaction_t::end_key));
+        CHECK(dispatch_step(edit, key_press('a', control_bits()))); // Ctrl+A
         CHECK(edit.has_selection());
         CHECK(edit.selected_text() == "abc");
-        (void)edit.interact(key_release('a', control_bits()));
+        (void)dispatch_step(edit, key_release('a', control_bits()));
 
-        CHECK(edit.interact(key_press(interaction_t::return_key)));
+        CHECK(dispatch_step(edit, key_press(interaction_t::return_key)));
         CHECK(env.returns == 1 && env.finished == 1);
-        (void)edit.interact(key_release(interaction_t::return_key));
-        CHECK(edit.interact(key_press(interaction_t::escape_key)));
+        (void)dispatch_step(edit, key_release(interaction_t::return_key));
+        CHECK(dispatch_step(edit, key_press(interaction_t::escape_key)));
         CHECK(env.returns == 1 && env.finished == 2);
-        (void)edit.interact(key_release(interaction_t::escape_key));
+        (void)dispatch_step(edit, key_release(interaction_t::escape_key));
     }
 
     // -----------------------------------------------------------------------
@@ -507,20 +510,20 @@ int main() {
         drawn.set_geometry(rect_t{ 0, 0, 180, 24 });
         drawn.set_text("ab");
         painter.clear(color_t::white_color());
-        drawn.render(painter);
+        paint_tree(drawn, painter, region_t{ painter.clip_rect() });
         image_t normal{ 180, 24 };
         painter_t normal_painter{ normal };
         normal_painter.begin();
         drawn.set_echo_mode(echo_mode_enum::NORMAL);
         normal_painter.clear(color_t::white_color());
-        drawn.render(normal_painter);
+        paint_tree(drawn, normal_painter, region_t{ normal_painter.clip_rect() });
         normal_painter.end();
         image_t masked{ 180, 24 };
         painter_t masked_painter{ masked };
         masked_painter.begin();
         drawn.set_echo_mode(echo_mode_enum::PASSWORD);
         masked_painter.clear(color_t::white_color());
-        drawn.render(masked_painter);
+        paint_tree(drawn, masked_painter, region_t{ masked_painter.clip_rect() });
         masked_painter.end();
         CHECK(region_differs(normal, masked, rect_t{ padding, 2, 3 * advance, 14 }));
         painter.end();
@@ -535,22 +538,22 @@ int main() {
         edit.set_text("abc");
         edit.set_read_only(true);
         CHECK(edit.is_read_only());
-        CHECK(!edit.interact(text_step("X")));    // editing input is not consumed
+        CHECK(!dispatch_step(edit, text_step("X")));    // editing input is not consumed
         CHECK(edit.text() == "abc");
-        CHECK(edit.interact(key_press(interaction_t::left_key))); // navigation still works
+        CHECK(dispatch_step(edit, key_press(interaction_t::left_key))); // navigation still works
         CHECK(edit.cursor_position() == 2);
-        CHECK(edit.interact(key_press('a', control_bits())));     // ... and so does the selection
+        CHECK(dispatch_step(edit, key_press('a', control_bits())));     // ... and so does the selection
         CHECK(edit.selected_text() == "abc");
-        CHECK(!edit.interact(key_press(interaction_t::backspace_key)));
-        CHECK(!edit.interact(key_press(interaction_t::delete_key)));
+        CHECK(!dispatch_step(edit, key_press(interaction_t::backspace_key)));
+        CHECK(!dispatch_step(edit, key_press(interaction_t::delete_key)));
         CHECK(edit.text() == "abc");
-        CHECK(edit.interact(key_press(interaction_t::return_key))); // Enter is not an edit
+        CHECK(dispatch_step(edit, key_press(interaction_t::return_key))); // Enter is not an edit
         CHECK(env.finished == 1);
 
         edit.set_read_only(false);
         edit.set_enabled(false);
-        CHECK(!edit.interact(text_step("X")));
-        CHECK(!edit.interact(key_press(interaction_t::left_key)));
+        CHECK(!dispatch_step(edit, text_step("X")));
+        CHECK(!dispatch_step(edit, key_press(interaction_t::left_key)));
         CHECK(edit.text() == "abc");
     }
 
@@ -582,14 +585,14 @@ int main() {
         edit.select_all();
         edit.set_cursor_position(5);              // collapse the selection
         plain_painter.clear(color_t::white_color());
-        edit.render(plain_painter);
+        paint_tree(edit, plain_painter, region_t{ plain_painter.clip_rect() });
         plain_painter.end();
         image_t selected{ 140, 16 };
         painter_t selected_painter{ selected };
         selected_painter.begin();
         edit.select_all();
         selected_painter.clear(color_t::white_color());
-        edit.render(selected_painter);
+        paint_tree(edit, selected_painter, region_t{ selected_painter.clip_rect() });
         selected_painter.end();
         const style_t& style = default_style();
         CHECK(region_differs(plain, selected,
@@ -598,7 +601,7 @@ int main() {
     }
 
     // -----------------------------------------------------------------------
-    // (9) The immediate host, end to end: inner focus + text step + the `text_changed` User property.
+    // (9) The immediate host, end to end: inner focus + text step + the `text` USER property.
     // -----------------------------------------------------------------------
     {
         image_t image{ 200, 40 };
@@ -608,20 +611,22 @@ int main() {
         host.set_geometry(rect_t{ 0, 0, 200, 40 });
         any_t value;
         host.set_frame_handler([&value](im_host_t& driven) { value = driven.control("line_edit_t", "le"); });
-        host.render(painter);
+        paint_tree(host, painter, region_t{ painter.clip_rect() });
         auto* const edit = static_cast<line_edit_t*>(host.widget("line_edit_t", "le"));
         CHECK(edit != nullptr);
         CHECK(value.is_initialized());
-        CHECK(!value.get<bool>());
-        edit->set_focus();                        // the host's own focus sink takes it
-        CHECK(edit->has_focus());
-        CHECK(host.interact(text_step("hi")));
-        host.render(painter);
+        CHECK(value.get<std::string_view>().empty());   // the text state (empty at rest)
+        // The host's own Tab chain moves the inner focus (a control is not a world-level station).
+        CHECK(dispatch_step(host, key_press(interaction_t::tab_key)));
+        paint_tree(host, painter, region_t{ painter.clip_rect() });
+        CHECK(edit->focused());
+        CHECK(dispatch_step(host, text_step("hi")));
+        paint_tree(host, painter, region_t{ painter.clip_rect() });
         CHECK(edit->text() == "hi");
         CHECK(value.is_initialized());
-        CHECK(value.get<bool>());                 // the frame's User event
-        host.render(painter);                      // the settle snapshot clears it
-        CHECK(!value.get<bool>());
+        CHECK(value.get<std::string_view>() == "hi");   // the USER property IS the text
+        paint_tree(host, painter, region_t{ painter.clip_rect() });                      // a driven pass without input
+        CHECK(value.get<std::string_view>() == "hi");
         CHECK(edit->text() == "hi");
         painter.end();
     }
@@ -630,8 +635,8 @@ int main() {
 
     // -----------------------------------------------------------------------
     // (10) The caret lives in PIXELS, not in cells: its x is the advance of the text before it, so a
-    //      wide character moves it by its own width. This is the round's core regression - the old model
-    //      multiplied a CELL INDEX by one advance, which a proportional face does not have.
+    //      wide character moves it by its own width. This is the core regression here: a model that
+    //      multiplies a CELL INDEX by one advance is wrong for a proportional face.
     // -----------------------------------------------------------------------
     {
         const font_metrics_t metrics{};
@@ -641,7 +646,7 @@ int main() {
         CHECK(metrics.horizontal_advance("\xE4\xB8\xAD\xE4\xB8\xAD")
               == 2 * metrics.horizontal_advance("\xE4\xB8\xAD"));
         CHECK(metrics.horizontal_advance("ab") == metrics.advance('a') + metrics.advance('b'));
-        // Under the pinned built-in face that advance is the old 6, so nothing about the old numbers moved.
+        // Under the pinned built-in face that advance is 6.
         if (hwshqtb::gui::font_database_t::instance().default_family()
             == hwshqtb::gui::font_database_t::builtin_family()) {
             CHECK(metrics.horizontal_advance("\xE4\xB8\xAD") == 6);
@@ -649,7 +654,7 @@ int main() {
 
         // The caret's column is the advance of the text before it: that expression IS the implementation,
         // so the assertions above pin the formula. Its PIXEL position is proven separately, on a face
-        // where the old and the new model disagree (see the section below).
+        // where the two models disagree (see the section below).
         // What the caret must NOT do is advance per byte: two code points of 3 bytes each move it by
         // 2 * advance, which the second assertion above already pins.
     }
@@ -680,8 +685,8 @@ int main() {
 
             // The router may already hold the first focusable item, so clear the focus EXPLICITLY: the two
             // frames must differ by the caret and nothing else.
-            env.router.set_focus(nullptr);
-            CHECK(!env.edit.has_focus());
+            env.world.set_focus(nullptr);
+            CHECK(!env.edit.focused());
             image_t unfocused{ 200, 40 };
             env.root.update();
             env.edit.update();
@@ -691,12 +696,12 @@ int main() {
                 // A DARK canvas: the theme's caret colour is light, so on white it would be invisible and
                 // the two frames would compare equal for the wrong reason.
                 painter.clear(color_t::black_color());
-                env.root.render(painter);
+                paint_tree(env.root, painter, region_t{ painter.clip_rect() });
                 painter.end();
             }
 
-            env.router.set_focus(&env.edit);
-            CHECK(env.edit.has_focus());
+            env.world.set_focus(&env.edit);
+            CHECK(env.edit.focused());
             image_t focused{ 200, 40 };
             env.root.update();
             env.edit.update();
@@ -704,7 +709,7 @@ int main() {
                 painter_t painter{ focused };
                 painter.begin();
                 painter.clear(color_t::black_color());
-                env.root.render(painter);
+                paint_tree(env.root, painter, region_t{ painter.clip_rect() });
                 painter.end();
             }
 

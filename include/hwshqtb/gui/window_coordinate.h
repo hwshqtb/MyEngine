@@ -7,8 +7,7 @@
 /// @par Header-only by design
 /// The conversion is pure integer arithmetic whose rounding rule is part of its contract. Defining
 /// it out of line in a .cpp would make the call non-constexpr, so the rule could no longer be pinned
-/// by a static_assert; this header is the second sanctioned exception to the project rule
-/// "declarations in headers, bodies in .cpp" (the first is geometry.h).
+/// by a static_assert; its definitions therefore live here.
 
 #include <cstdint>
 #include <limits>

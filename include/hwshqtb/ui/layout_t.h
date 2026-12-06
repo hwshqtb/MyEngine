@@ -16,7 +16,7 @@ namespace hwshqtb::ui {
     /// widget_t::set_layout() takes ownership and deletes a previously installed layout, so a layout
     /// is never shared between two parents. widget_t::relayout() calls apply() with the parent's
     /// client rectangle (its own rect(), i.e. an origin at the parent's top-left); the layout writes
-    /// every managed child's geometry through item_t::set_geometry(), which requests the repaint.
+    /// every managed child's geometry through item2d_t::set_geometry(), which requests the repaint.
     ///
     /// @par Children
     /// A layout sees only the parent's ITEM children (widget_t::item_count() /

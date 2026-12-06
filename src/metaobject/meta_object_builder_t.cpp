@@ -159,7 +159,7 @@ namespace hwshqtb::metaobject {
     meta_method_builder_t meta_object_builder_t::add_constructor(std::string_view signature) {
         // The CONSTRUCTOR space: its own vector, its own table and its own index space in the built
         // meta-object, exactly like Qt's constructor array.
-        // No kind argument: a constructor row has no kind (method_kind_enum::Constructor no longer exists, and
+        // No kind argument: a constructor row has no kind (method_kind_enum::Constructor does not exist, and
         // the built row type has no kind column). The parser only needs the signature text.
         _constructors.push_back(parse_method(signature));
         return meta_method_builder_t(this, static_cast<index_t>(_constructors.size() - 1), true);

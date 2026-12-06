@@ -37,13 +37,13 @@ namespace hwshqtb::metaobject {
         /// @brief Internal node of one connection (reference counted, held by connection_handle_t).
         /// @note Defined in the implementation file; only forward-declared here so that the
         ///       connection handle and the connection tables can hold a shared_ptr.
-        struct connection;
+        struct connection_t;
 
         /// @brief Internal node of one event-filter relation (reference counted, shared by both
         ///        sides).
         /// @note Defined in the implementation file; only forward-declared here so that an
         ///       object's filter tables can hold a shared_ptr.
-        struct event_filter_node;
+        struct event_filter_node_t;
 
         /// @brief Liveness token shared with object_pointer_t instances.
         ///
@@ -64,18 +64,18 @@ namespace hwshqtb::metaobject {
             /// @brief Child list (deleted when the parent is destroyed).
             std::vector<object_t*> children;
             /// @brief Connection table of this object as a sender.
-            std::vector<std::shared_ptr<connection>> connections;
+            std::vector<std::shared_ptr<connection_t>> connections;
             /// @brief Incoming connections of this object as a receiver (used at destruction time to
             ///        unlink the matching entries from each sender's table).
-            std::vector<std::shared_ptr<connection>> incoming;
+            std::vector<std::shared_ptr<connection_t>> incoming;
             /// @brief Connections that named this object as their context: destroying the
             ///        context cuts them, independently of sender and receiver lifetime.
-            std::vector<std::shared_ptr<connection>> context_connections;
+            std::vector<std::shared_ptr<connection_t>> context_connections;
             /// @brief Event filters installed on this object (installation order).
-            std::vector<std::shared_ptr<event_filter_node>> event_filters;
+            std::vector<std::shared_ptr<event_filter_node_t>> event_filters;
             /// @brief Records of this object being installed as a filter elsewhere (used at
             ///        destruction time to clean up).
-            std::vector<std::shared_ptr<event_filter_node>> installed_filters;
+            std::vector<std::shared_ptr<event_filter_node_t>> installed_filters;
             /// @brief Liveness token handed out to object_pointer_t instances.
             std::shared_ptr<death_watch_t> watch;
             /// @brief The object name (QObject::objectName).
@@ -127,7 +127,7 @@ namespace hwshqtb::metaobject {
         friend class object_t;
 
         /// @brief Internal node (reference counted).
-        std::shared_ptr<detail::connection> _node;
+        std::shared_ptr<detail::connection_t> _node;
     };
 
     /// @brief Meta-object base class: provides reflective access to properties / methods plus the
@@ -137,6 +137,8 @@ namespace hwshqtb::metaobject {
     class object_t;
     class thread_t;
     class timer_event_t;
+    class meta_call_event_t;
+    class dynamic_property_change_event_t;
 
     namespace detail {
         /// @brief Push the dispatch frame that backs object_t::sender().
@@ -145,6 +147,16 @@ namespace hwshqtb::metaobject {
 
         /// @brief Pop the innermost dispatch frame.
         void pop_invoke_frame();
+
+        /// @brief Visit @p root's descendants depth-first: a child before its own children.
+        /// @tparam visitor_t Callable as `bool(object_t& child)`; returning true stops the walk.
+        /// @param root The subtree root whose children are visited.
+        /// @param visitor The callback.
+        /// @return Whether the visitor stopped the walk.
+        /// @note The DFS order and the one shared implementation are what make find_child() and
+        ///       find_children() answer in the same order.
+        template <typename visitor_t>
+        bool visit_descendants(const object_t& root, visitor_t&& visitor);
     }
 
     namespace detail {
@@ -154,7 +166,7 @@ namespace hwshqtb::metaobject {
         /// @note This is deliberately NOT registered_type_name(): that one decays, so a signal whose
         ///       parameter is declared const item_index_t& is spelled "const item_index_t&" in the
         ///       table while the decayed form is "item_index_t". Comparing the two would refuse every
-        ///       reference parameter, which is exactly what it did before this helper existed.
+        ///       reference parameter.
         template <typename T>
         consteval std::string_view declared_type_name() {
             return std::define_static_string(normalized_type_name<T>());
@@ -173,25 +185,29 @@ namespace hwshqtb::metaobject {
 
         /// @brief The parameter types of a callable's operator() (or of a function pointer).
         template <typename Signature>
-        struct callable_signature;
+        struct callable_signature_trait;
 
         template <typename R, typename C, typename... A>
-        struct callable_signature<R (C::*)(A...) const> {
+        struct callable_signature_trait<R (C::*)(A...) const> {
             using type = std::tuple<A...>;
         };
 
         template <typename R, typename C, typename... A>
-        struct callable_signature<R (C::*)(A...)> {
+        struct callable_signature_trait<R (C::*)(A...)> {
             using type = std::tuple<A...>;
         };
 
         template <typename R, typename... A>
-        struct callable_signature<R (*)(A...)> {
+        struct callable_signature_trait<R (*)(A...)> {
             using type = std::tuple<A...>;
         };
 
+        /// @brief The parameter-type tuple of a callable signature.
+        template <typename Signature>
+        using callable_signature_t = typename callable_signature_trait<Signature>::type;
+
         /// @brief Expand a deduced parameter tuple into the explicit connect<Args...>() form.
-        struct deduced_connect {
+        struct deduced_connect_t {
             /// @brief Connect @p fn after deducing its parameters.
             /// @note Self is a template parameter so the call to self.connect<A...>() is DEPENDENT and
             ///       its lookup is deferred until object_t is complete; naming object_t directly here
@@ -209,8 +225,8 @@ namespace hwshqtb::metaobject {
             template <typename Self, typename F>
             static connection_handle_t run(Self& self, std::string_view signal_signature, F&& fn,
                                            connection_type_t type) {
-                return invoke<Self, typename callable_signature<
-                    std::remove_cvref_t<decltype(&std::decay_t<F>::operator())>>::type>(
+                return invoke<Self, callable_signature_t<
+                    std::remove_cvref_t<decltype(&std::decay_t<F>::operator())>>>(
                     self, signal_signature, nullptr, std::forward<F>(fn), type);
             }
 
@@ -218,8 +234,8 @@ namespace hwshqtb::metaobject {
             template <typename Self, typename F>
             static connection_handle_t run(Self& self, std::string_view signal_signature,
                                            object_t* context, F&& fn, connection_type_t type) {
-                return invoke<Self, typename callable_signature<
-                    std::remove_cvref_t<decltype(&std::decay_t<F>::operator())>>::type>(
+                return invoke<Self, callable_signature_t<
+                    std::remove_cvref_t<decltype(&std::decay_t<F>::operator())>>>(
                     self, signal_signature, context, std::forward<F>(fn), type);
             }
         };
@@ -234,7 +250,7 @@ namespace hwshqtb::metaobject {
         friend class meta_method_t;
         friend class any_t;
         friend class core_application;
-        friend class event_dispatcher;
+        friend class event_dispatcher_t;
         /// @brief thread_t's creating constructor binds object_t::_thread (the adopted identity).
         friend class thread_t;
 
@@ -346,22 +362,17 @@ namespace hwshqtb::metaobject {
         /// @return The first match in depth-first order (children before grandchildren), or nullptr.
         template <typename T = object_t>
         T* find_child(std::string_view name = { }) const {
-            for (object_t* child : child_list()) {
-                if (child == nullptr) {
-                    continue;
+            T* found = nullptr;
+            detail::visit_descendants(*this, [&](object_t& child) {
+                if (!name.empty() && child.object_name() != name) {
+                    return false;
                 }
-                if (name.empty() || child->object_name() == name) {
-                    // cast<T> is the RTTI-free path for a reflected T (meta-object chain) and the
-                    // dynamic_cast fallback for an ordinary one; nullptr-on-failure is unchanged.
-                    if (auto* typed = cast<T>(child); typed != nullptr) {
-                        return typed;
-                    }
-                }
-                if (T* nested = child->find_child<T>(name); nested != nullptr) {
-                    return nested;
-                }
-            }
-            return nullptr;
+                // cast<T> is the RTTI-free path for a reflected T (meta-object chain) and the
+                // dynamic_cast fallback for an ordinary one; nullptr-on-failure is unchanged.
+                found = cast<T>(&child);
+                return found != nullptr;
+            });
+            return found;
         }
 
         /// @brief Collect every descendant of type T (optionally by name), depth-first.
@@ -371,19 +382,14 @@ namespace hwshqtb::metaobject {
         template <typename T = object_t>
         std::vector<T*> find_children(std::string_view name = { }) const {
             std::vector<T*> result;
-            for (object_t* child : child_list()) {
-                if (child == nullptr) {
-                    continue;
-                }
-                if (name.empty() || child->object_name() == name) {
-                    if (auto* typed = cast<T>(child); typed != nullptr) {
+            detail::visit_descendants(*this, [&](object_t& child) {
+                if (name.empty() || child.object_name() == name) {
+                    if (auto* typed = cast<T>(&child); typed != nullptr) {
                         result.push_back(typed);
                     }
                 }
-                for (T* nested : child->find_children<T>(name)) {
-                    result.push_back(nested);
-                }
-            }
+                return false;
+            });
             return result;
         }
 
@@ -458,11 +464,31 @@ namespace hwshqtb::metaobject {
         /// @brief Event handling entry point (QObject::event).
         /// @param event The event; may be nullptr.
         /// @return true if the event was handled.
-        /// @note Default implementation: MetaCall -> run the queued call; type >= User ->
-        ///       custom_event; anything else -> ignore and return false (DeferredDelete / Child*
-        ///       are handled internally by the dispatcher and friends).
+        /// @note A pure dispatch: every known type goes to its handler — MetaCall ->
+        ///       meta_call_event(), Timer -> timer_event(), DynamicPropertyChange ->
+        ///       dynamic_property_change_event() — and a type >= User goes to custom_event(). Any
+        ///       other type is ignored and answers false.
+        /// @note DeferredDelete never arrives here: the dispatcher deletes the receiver itself.
         virtual bool event(event_t* event);
 
+    protected:
+        /// @brief Handler of meta_call_event_t: run the queued invocation the event carries.
+        /// @param event The queued call; a call whose slot handle is invalid is not executed.
+        /// @note This is the handler of the MetaCall type; a subclass that needs its own bookkeeping
+        ///       overrides it and calls this implementation through.
+        /// @note Hidden from the meta-info: an internal tree hook, not scriptable API.
+        [[= make_hidden()]]
+        virtual void meta_call_event(meta_call_event_t* event);
+
+        /// @brief Handler of dynamic_property_change_event_t.
+        /// @param event The notification; the default accepts it.
+        /// @note This is the handler of the DynamicPropertyChange type; the name is the event class
+        ///       without its _t suffix, like every other handler.
+        /// @note Hidden from the meta-info: an internal tree hook, not scriptable API.
+        [[= make_hidden()]]
+        virtual void dynamic_property_change_event(dynamic_property_change_event_t* event);
+
+    public:
         /// @brief Dedicated entry point for user events (type >= User) (QObject::customEvent).
         /// @param event The event.
         virtual void custom_event(event_t* event);
@@ -509,7 +535,7 @@ namespace hwshqtb::metaobject {
         std::vector<std::string> dynamic_property_names() const;
 
         void set_object_name(const std::string& name);
-        [[=make_property("object_name")]]
+        [[=make_property("object_name", "set_object_name", "object_name_changed")]]
         std::string object_name()const;
 
         /// @brief Emitted by the destructor immediately before the object is destroyed
@@ -528,7 +554,7 @@ namespace hwshqtb::metaobject {
         ///       destroying OTHER objects from the slot is supported (the emission walks a snapshot of
         ///       the connection table, and a child list that is popped as it is deleted).
         SIGNAL(void destroyed(object_t* obj = nullptr) const)
-        SIGNAL(void object_name_changed(const std::string& objectName) const)
+        SIGNAL(void object_name_changed(const std::string& object_name) const)
 
         /// @name Connections and emission
         /// @{
@@ -567,7 +593,7 @@ namespace hwshqtb::metaobject {
             requires(::std::is_class_v<::std::decay_t<F>> && !detail::is_std_function_v<::std::decay_t<F>> && requires { &::std::decay_t<F>::operator(); })
         connection_handle_t connect(std::string_view signal_signature, F&& fn,
                                     connection_type_t type = connection_type_flag::AUTO) {
-            return detail::deduced_connect::run(*this, signal_signature, std::forward<F>(fn), type);
+            return detail::deduced_connect_t::run(*this, signal_signature, std::forward<F>(fn), type);
         }
 
         /// @brief Connect a signal to a callable, deducing its parameter types.
@@ -579,7 +605,7 @@ namespace hwshqtb::metaobject {
             requires(::std::is_class_v<::std::decay_t<F>> && !detail::is_std_function_v<::std::decay_t<F>> && requires { &::std::decay_t<F>::operator(); })
         connection_handle_t connect(std::string_view signal_signature, object_t* context, F&& fn,
                                     connection_type_t type = connection_type_flag::AUTO) {
-            return detail::deduced_connect::run(*this, signal_signature, context, std::forward<F>(fn), type);
+            return detail::deduced_connect_t::run(*this, signal_signature, context, std::forward<F>(fn), type);
         }
 
         /// @brief Connect a signal to a TYPED callable (Qt's connect-to-lambda equivalent).
@@ -641,7 +667,7 @@ namespace hwshqtb::metaobject {
         /// @note Prefer the typed overload whenever the parameter list is known: this one gives up the
         ///       type names and the arity check, which is exactly what a generic recorder wants.
         /// @note Hidden from the meta-info: std::function<void(std::span<any_t>)> is a C++-only
-        ///       parameter type, exactly like the removed raw-argv form was.
+        ///       parameter type.
         [[= make_hidden()]]
         connection_handle_t variadic_connect(std::string_view signal_signature,
                                              std::function<void(std::span<any_t>)> fn,
@@ -734,7 +760,7 @@ namespace hwshqtb::metaobject {
         /// @note Hidden from the meta-info: internal dispatch helper, not a callable API entry.
         [[= make_hidden()]]
         void dispatch_signal(const meta_method_t& signal, void** params, std::span<any_t> args,
-                             const std::vector<std::shared_ptr<detail::connection>>& connections) const;
+                             const std::vector<std::shared_ptr<detail::connection_t>>& connections) const;
 
         /// @brief The one place a functor connection is created (every public form funnels here).
         /// @param signal_signature The signal to connect to.
@@ -899,6 +925,24 @@ namespace hwshqtb::metaobject {
         const std::shared_ptr<detail::death_watch_t>& watch() const noexcept;
 
     };
+
+    namespace detail {
+        template <typename visitor_t>
+        bool visit_descendants(const object_t& root, visitor_t&& visitor) {
+            for (object_t* const child : root.children()) {
+                if (child == nullptr) {
+                    continue;
+                }
+                if (visitor(*child)) {
+                    return true;
+                }
+                if (visit_descendants(*child, visitor)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
 }
 
 #endif

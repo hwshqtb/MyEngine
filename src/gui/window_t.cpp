@@ -17,18 +17,13 @@
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/gui/window_coordinate.h"
 #include "hwshqtb/metaobject/core_application.h"
-#include "hwshqtb/metaobject/event_dispatcher.h"
+#include "hwshqtb/metaobject/event_dispatcher_t.h"
 #include "hwshqtb/metaobject/event_t.h"
 #include "hwshqtb/metaobject/object_t.h"
 #include "platform_window_factory.h"
 
 namespace hwshqtb::gui {
     namespace {
-        /// @brief The key code of the escape key (27, the value every backend's key vocabulary uses).
-        /// @note The public key_press_event(int) API stays platform-free; this is the one value the
-        ///       default implementation needs, and it is stable across backends.
-        constexpr int escape_key = 0x1B;
-
         /// @brief The bit of one button identity.
         /// @param button The button identity a step's edge is about.
         /// @return The matching bit of mouse_button_flag (the two vocabularies share their values).
@@ -94,20 +89,19 @@ namespace hwshqtb::gui {
 
     void window_t::update() {
         if (_platform->defer_repaint()) {
-            // The platform's pump is blocked (a modal drag/resize loop): a posted PAINT would wait
+            // The platform's pump is blocked (a modal drag/resize loop): a posted request would wait
             // until it ends. The platform has marked the frame dirty and its own timer paints it.
             return;
         }
-        if (_paint_pending) {
-            return; // a request is already on its way: Qt update() coalesces the same way
-        }
-        _paint_pending = true;
-        ::hwshqtb::metaobject::event_dispatcher::instance().post_event(
-            this, new ::hwshqtb::metaobject::event_t{ ::hwshqtb::metaobject::event_type_enum::PAINT });
+        // QWidget::update: post ONE coalescing repaint request at low priority. The dispatcher drops a
+        // second pending update_request_event_t for this window, so repeated calls before the loop's
+        // next iteration paint once (Qt QApplication::compressEvent).
+        ::hwshqtb::metaobject::core_application::post_event(
+            this, new ::hwshqtb::metaobject::update_request_event_t,
+            ::hwshqtb::metaobject::event_priority_enum::LOW);
     }
 
     void window_t::repaint() {
-        _paint_pending = false;
         paint_frame(true); // draws, flushes the store to the window and presents
     }
 
@@ -335,16 +329,20 @@ namespace hwshqtb::gui {
         const extent_t old = _last_size;
         _last_size = now;
         if (deliver_now) {
-            // No event pump to dispatch through (a platform's modal loop): the hook runs directly, and
-            // the repaint request goes through update(), which is what marks the platform's repair frame
-            // dirty (defer_repaint()).
+            // No event pump to dispatch a queued event through (a platform's modal loop): the event is
+            // sent synchronously, so its handler still runs in this call. The repaint request goes
+            // through update(), which is what marks the platform's repair frame dirty (defer_repaint()).
             resize_event_t event{ old, now };
-            resize_event(&event);
+            (void)::hwshqtb::metaobject::core_application::send_event(this, &event);
             update();
             return;
         }
-        ::hwshqtb::metaobject::event_dispatcher::instance().post_event(
-            this, new resize_event_t{ old, now });
+        // The client area changed: every pixel of it is stale, so the frame is full even when the
+        // widget layer only damaged the rectangles it re-laid out. The damage is applied here, at
+        // report time, so the dispatched event only has to run the client hook.
+        damage_all();
+        ::hwshqtb::metaobject::core_application::post_event(this, new resize_event_t{ old, now });
+        update();
     }
 
     void window_t::handle_move(int global_x, int global_y) {
@@ -362,22 +360,24 @@ namespace hwshqtb::gui {
             // none — reporting one would be the fabrication the empty geometry exists to avoid.
             return;
         }
-        ::hwshqtb::metaobject::event_dispatcher::instance().post_event(
+        ::hwshqtb::metaobject::event_dispatcher_t::instance().post_event(
             this, new move_event_t{ old_position, new_position });
     }
 
     void window_t::handle_expose() {
         // The surface may have lost its contents, and a platform's modal frame pump cannot wait for a
         // dispatch: the damage and the frame request happen HERE, the hook itself still runs from the
-        // queued event (posted first, so it runs before the frame's PAINT).
+        // queued event (posted first, so it runs before the frame's update request).
         damage_all();
-        ::hwshqtb::metaobject::event_dispatcher::instance().post_event(this, new expose_event_t{});
+        ::hwshqtb::metaobject::event_dispatcher_t::instance().post_event(this, new expose_event_t{});
         update();
     }
 
     void window_t::handle_close() {
+        // A close request goes through the event system like every other report: event() hands it to
+        // close_event(), whose default is close().
         close_event_t event;
-        close_event(&event);
+        (void)::hwshqtb::metaobject::core_application::send_event(this, &event);
     }
 
     void window_t::handle_focus(bool gained) {
@@ -390,11 +390,11 @@ namespace hwshqtb::gui {
         // The keyboard focus left this window: stop the platform text input (and with it any input
         // method or screen keyboard it started), then drop the held-key set. No key-up arrives while
         // another window owns the keyboard, so that set is stale after a focus loss; the button level is
-        // not (the pointer reports keep coming).
+        // not (the pointer reports keep coming). The loss itself is dispatched as an event.
         _platform->set_text_input(false);
         _input.clear_keys();
         focus_out_event_t event;
-        focus_out_event(&event);
+        (void)::hwshqtb::metaobject::core_application::send_event(this, &event);
     }
 
     void window_t::handle_input(const interaction_t& step) {
@@ -440,11 +440,11 @@ namespace hwshqtb::gui {
             // over another window) is corrected by the next move.
             _input.set_buttons(step.buttons);
         }
-        // The level the hook reads is the one this window just derived, not the platform's word for it.
-        converted.mouse_down = _input.down(mouse_button_flag::LEFT);
+        // The step is the WINDOW-level raw package: the item-tree host receives it here and splits it
+        // into the two item events (device_event_t / input_event_t). The held-button level is already
+        // part of the step (buttons), so nothing is derived for the receiver.
         if (routes_to_tree) {
-            interact_event_t event{ converted };
-            interact_event(&event);
+            input_step(converted);
         }
         // The wheel ticks and the committed text belong to the step that carried them: after it was
         // delivered the accumulator is cleared, so a later step cannot see the same payload again.
@@ -457,9 +457,9 @@ namespace hwshqtb::gui {
 
     void window_t::handle_pointer_leave() {
         // The pointer left the client area: the same end of the same session as a focus loss, so the
-        // hook runs and a host can drop its pointer state.
+        // leave event is dispatched and its handler drops the session state.
         leave_event_t event;
-        leave_event(&event);
+        (void)::hwshqtb::metaobject::core_application::send_event(this, &event);
     }
 
     bool window_t::event(::hwshqtb::metaobject::event_t* event) {
@@ -467,15 +467,11 @@ namespace hwshqtb::gui {
             return false;
         }
         switch (event->type()) {
-        case ::hwshqtb::metaobject::event_type_enum::PAINT:
-            paint_if_pending();
+        case ::hwshqtb::metaobject::event_type_enum::UPDATE_REQUEST:
+            update_request_event(static_cast<::hwshqtb::metaobject::update_request_event_t*>(event));
             return true;
         case ::hwshqtb::metaobject::event_type_enum::RESIZE:
             resize_event(static_cast<resize_event_t*>(event));
-            // The client area changed: every pixel of it is stale, so the frame is full even when the
-            // widget layer only damaged the rectangles it re-laid out.
-            damage_all();
-            update();
             return true;
         case ::hwshqtb::metaobject::event_type_enum::MOVE:
             move_event(static_cast<move_event_t*>(event));
@@ -484,6 +480,15 @@ namespace hwshqtb::gui {
             // The damage and the frame request were applied when the platform reported the exposure;
             // this dispatch only runs the client hook.
             expose_event(static_cast<expose_event_t*>(event));
+            return true;
+        case ::hwshqtb::metaobject::event_type_enum::CLOSE:
+            close_event(static_cast<close_event_t*>(event));
+            return true;
+        case ::hwshqtb::metaobject::event_type_enum::FOCUS_OUT:
+            focus_out_event(static_cast<focus_out_event_t*>(event));
+            return true;
+        case ::hwshqtb::metaobject::event_type_enum::LEAVE:
+            leave_event(static_cast<leave_event_t*>(event));
             return true;
         default:
             // Not one of the queued window types: the ordinary object behaviour (a timer, a deferred
@@ -494,12 +499,12 @@ namespace hwshqtb::gui {
 
     META_OBJECT(window_t);
 
-    void window_t::paint_if_pending() {
-        if (!_paint_pending) {
-            return;
-        }
-        _paint_pending = false;
-        repaint();
+    void window_t::update_request_event(::hwshqtb::metaobject::update_request_event_t*) {
+        // The request is a level, not a payload: paint_frame() is the frame's preparation (it
+        // intersects the reported damage with the client area, keeps the damage reported WHILE the
+        // pass runs, and consumes the scroll records) and then builds the paint_event_t of every pass
+        // and dispatches it to paint_event().
+        paint_frame(true);
     }
 
     void window_t::damage_all() {
@@ -568,9 +573,7 @@ namespace hwshqtb::gui {
             painter.save();
             painter.clear_clip();
             for (const rect_t& area : damage.rects()) {
-                if (!area.isEmpty()) {
-                    painter.clear(area, color_t::white_color());
-                }
+                painter.clear(area, color_t::white_color());
             }
             painter.set_clip_region(damage);
             paint_event_t event{ painter, damage };
@@ -579,9 +582,6 @@ namespace hwshqtb::gui {
         }
         else {
             for (const rect_t& area : damage.rects()) {
-                if (area.isEmpty()) {
-                    continue;
-                }
                 painter.save();
                 painter.clear_clip();
                 painter.set_clip(area);
@@ -676,14 +676,14 @@ namespace hwshqtb::gui {
     }
 
     bool window_t::key_press_event(int key) {
-        if (key == escape_key) {
+        if (key == interaction_t::escape_key) {
             close();
             return true;
         }
         return false;
     }
 
-    void window_t::interact_event(interact_event_t*) { }
+    void window_t::input_step(const interaction_t&) { }
 
     void window_t::focus_out_event(focus_out_event_t*) { }
 

@@ -1,17 +1,18 @@
 // State survives the OBJECT, not the other way round:
 //
-//  1. a control's linked state property is collected (the object deleted) and a later pass
-//     re-creates it: the value comes back from im_state_store_t; configuration such as a check
-//     box label does not, because it is not linked to a USER event;
+//  1. a control's state is its WRITABLE USER property: it is read before the object dies and written
+//     back through the setter into the object created on a later pass; configuration that is not the
+//     USER property does not travel (a check box label is not state);
 //  2. the reuse switch (set_reuse_enabled) changes nothing observable: the pooled and the
 //     per-pass-object paths produce the same pixels, the same control state and the same signal
 //     count for the same interaction sequence;
-//  3. the snapshot boundary: only the property whose notifier resolves to the USER property is
-//     state; an unlinked writable property, visible/enabled and geometry are NOT snapshot;
+//  3. the snapshot boundary: only the writable USER property is state; an ordinary writable property,
+//     visible/enabled and geometry are NOT snapshot; a READ-ONLY USER property (push_button's
+//     `clicked`) is a command result and has no state;
 //  4. a type change under one id discards the old snapshot and the new control keeps its defaults;
-//  5. radio_button_t, slider_t, scroll_bar_t and line_edit_t link checked / value / text to their
-//     USER event, so the generic store restores them; the accepted clamp contract of a value setter
-//     is pinned separately.
+//  5. radio_button_t, slider_t, scroll_bar_t and line_edit_t declare checked / value / text as the
+//     writable USER property, so the generic store restores them; the accepted clamp contract of a
+//     value setter is pinned separately.
 //
 // Everything is offscreen (image_t + painter_t); no window and no video subsystem are created.
 
@@ -41,13 +42,14 @@
 #include "hwshqtb/ui/scroll_bar_t.h"
 #include "hwshqtb/ui/slider_t.h"
 #include "hwshqtb/ui/widget_t.h"
+#include "step_dispatch_test.h"
 
 using namespace hwshqtb::gui;
 using namespace hwshqtb::metaobject;
 using namespace hwshqtb::ui;
 
-/// A reflected control whose text is linked to its USER event: the state store must find `text`
-/// through `text_changed`, and must NOT treat the unlinked `checked` property as state.
+/// A reflected control whose `text` is the writable USER property (state): the state store must find
+/// `text`, and must NOT treat the ordinary writable `checked` property as state.
 class im_state_probe_t: public widget_t {
     OBJECT
 
@@ -58,8 +60,8 @@ public:
     explicit im_state_probe_t(widget_t* parent):
         widget_t(parent) { }
 
-    /// @brief The label (the linked state property).
-    [[= make_property("text", "set_text", "text_changed")]]
+    /// @brief The label (the writable USER property: the state the store carries).
+    [[= make_property("text", "set_text", "text_changed", "", property_trait_flag::USER)]]
     std::string_view text() const {
         return _text;
     }
@@ -74,7 +76,7 @@ public:
         text_changed(_text);
     }
 
-    /// @brief A writable property with NO USER link: configuration, not state.
+    /// @brief A writable property that is NOT the USER property: configuration, not state.
     [[= make_property("checked", "set_checked", "checked_changed")]]
     bool checked() const {
         return _checked;
@@ -88,12 +90,6 @@ public:
         _checked = checked;
         update();
         checked_changed(checked);
-    }
-
-    /// @brief The class's USER event property: named exactly like text's notifier.
-    [[= make_property("text_changed", "", "", "", property_trait_flag::USER)]]
-    bool text_changed() const {
-        return _text_event;
     }
 
     /// @brief A fixed natural size: the host's row logic uses it.
@@ -114,8 +110,6 @@ protected:
 private:
     std::string _text;
     bool _checked = false;
-    /// @brief The per-frame USER result of this probe (never set: it has no interaction of its own).
-    bool _text_event = false;
 };
 META_OBJECT(im_state_probe_t);
 META_REGISTER_TYPE(im_state_probe_t);
@@ -128,8 +122,8 @@ public:
     im_state_other_t():
         widget_t(nullptr) { }
 
-    /// @brief The label (defaults to empty).
-    [[= make_property("text", "set_text", "text_changed")]]
+    /// @brief The label (defaults to empty; the writable USER property).
+    [[= make_property("text", "set_text", "text_changed", "", property_trait_flag::USER)]]
     std::string_view text() const {
         return _text;
     }
@@ -143,12 +137,6 @@ public:
         text_changed(_text);
     }
 
-    /// @brief The class's USER event property: named exactly like text's notifier.
-    [[= make_property("text_changed", "", "", "", property_trait_flag::USER)]]
-    bool text_changed() const {
-        return _text_event;
-    }
-
     /// @brief Emitted when set_text() changes the label.
     SIGNAL(void text_changed(std::string_view text) const)
 
@@ -158,8 +146,6 @@ protected:
 
 private:
     std::string _text;
-    /// @brief The per-frame USER result of this probe (never set).
-    bool _text_event = false;
 };
 META_OBJECT(im_state_other_t);
 META_REGISTER_TYPE(im_state_other_t);
@@ -196,9 +182,8 @@ namespace im_state_test {
     interaction_t press_in(point_t local) {
         interaction_t in;
         in.mouse = local;
-        in.mouse_down = true;
+        in.buttons = mouse_button_flag::LEFT;
         in.mouse_pressed = true;
-        in.hovered = true;
         return in;
     }
 
@@ -206,52 +191,19 @@ namespace im_state_test {
         interaction_t in;
         in.mouse = local;
         in.mouse_released = true;
-        in.hovered = true;
         return in;
-    }
-
-    /// @brief The USER event of one class and the writable properties that notify it.
-    struct link_info_t {
-        /// @brief Whether the class declares a USER property.
-        bool user_present = false;
-        /// @brief The USER property's name.
-        std::string user_name;
-        /// @brief The writable, non-USER properties whose notifier resolves to that name.
-        std::vector<std::string> states;
-    };
-
-    /// @brief Read the USER/state link exactly as the store does (notifier -> USER name).
-    /// @param meta The class's meta-object.
-    link_info_t link_of(const meta_object_t& meta) {
-        link_info_t info;
-        const meta_property_t user = meta.user_property();
-        if (user.is_valid()) {
-            info.user_present = true;
-            info.user_name = std::string(user.name());
-        }
-        for (std::size_t index = 0; index < meta.property_count(); ++index) {
-            const meta_property_t property =
-                meta.property(static_cast<index_t>(index));
-            if (!property.is_valid() || property.is_user() || !property.is_writable()) {
-                continue;
-            }
-            const meta_method_t notifier = property.notifier();
-            if (notifier.is_valid() && notifier.is_signal() && notifier.name() == user.name()) {
-                info.states.emplace_back(property.name());
-            }
-        }
-        return info;
     }
 
     /// @brief A root -> immediate host world with one check box under the id "box".
     /// @note The frame handler sets the label every pass (configuration) and drives; `checked` is
-    ///       the state the store carries across passes when the object is re-created.
+    ///       the writable USER property, the state the store carries across passes when the object
+    ///       is re-created.
     struct equivalent_world_t {
         image_t image{ 240, 160 };
         painter_t painter{ image };
         widget_t root;
         im_host_t host;
-        int toggles = 0;
+        int changes = 0;
         std::string text;
         bool checked = false;
         connection_handle_t handle;
@@ -272,23 +224,23 @@ namespace im_state_test {
                 return;
             }
             if (!handle.is_valid()) {
-                handle = box->connect("toggled(bool) const", [this]() { ++toggles; });
+                handle = box->connect("checked_changed(bool) const", [this]() { ++changes; });
             }
             box->set_focus_policy(focus_policy_enum::NO_FOCUS); // no focus ring: pixels isolate state
             box->set_text("eq"); // configuration: the producing pass supplies it every time
             (void)driven.control("check_box_t", "box");
             box = static_cast<check_box_t*>(driven.widget("check_box_t", "box"));
             text = box != nullptr ? std::string(box->text()) : std::string{};
-            checked = box != nullptr && box->is_checked();
+            checked = box != nullptr && box->checked();
         }
 
         void paint_once() {
-            host.render(painter);
+            paint_tree(host, painter, region_t{ painter.clip_rect() });
         }
 
         void click() {
-            host.interact(press_in(point_t{ 10, 13 }));
-            host.interact(release_in(point_t{ 10, 13 }));
+            dispatch_step(host, press_in(point_t{ 10, 13 }));
+            dispatch_step(host, release_in(point_t{ 10, 13 }));
         }
     };
 
@@ -325,7 +277,7 @@ namespace im_state_test {
                 (void)driven.control("check_box_t", "same");
                 auto* box = static_cast<check_box_t*>(driven.widget("check_box_t", "same"));
                 text = box != nullptr ? std::string(box->text()) : std::string{};
-                checked = box != nullptr && box->is_checked();
+                checked = box != nullptr && box->checked();
             }
             else {
                 (void)driven.control("push_button_t", "same");
@@ -336,7 +288,7 @@ namespace im_state_test {
         }
 
         void paint_once() {
-            host.render(painter);
+            paint_tree(host, painter, region_t{ painter.clip_rect() });
         }
     };
 
@@ -388,7 +340,7 @@ namespace im_state_test {
             (void)driven.control("line_edit_t", "edit");
 
             auto* radio = static_cast<radio_button_t*>(driven.widget("radio_button_t", "radio"));
-            radio_checked = radio != nullptr && radio->is_checked();
+            radio_checked = radio != nullptr && radio->checked();
             auto* slider = static_cast<slider_t*>(driven.widget("slider_t", "slider"));
             slider_value = slider != nullptr ? slider->value() : -1;
             auto* bar = static_cast<scroll_bar_t*>(driven.widget("scroll_bar_t", "bar"));
@@ -398,7 +350,7 @@ namespace im_state_test {
         }
 
         void paint_once() {
-            host.render(painter);
+            paint_tree(host, painter, region_t{ painter.clip_rect() });
         }
     };
 }  // namespace im_state_test
@@ -409,20 +361,22 @@ int main() {
     std::printf("== im_state_store_t / im_object_pool_t: state outlives the object ==\n");
 
     // -----------------------------------------------------------------------
-    // (1) The state does not travel with the object: the check box's `checked` (the property linked
-    //     to its USER event) is restored by the control created on a later pass. The label is
-    //     configuration, not state, so it starts from the default again.
+    // (1) The state does not travel with the object: the check box's `checked` (the writable USER
+    //     property) is restored by the control created on a later pass. The label is configuration,
+    //     not state, so it starts from the default again.
     // -----------------------------------------------------------------------
     {
-        // The check box state the test persists is a reflected writable property, not a private
-        // field the store special-cases.
+        // The check box state the test persists is a reflected property, not a private field the
+        // store special-cases: it is the USER property and it is writable.
         const meta_property_t checked_property = check_box_t::static_meta_object.property("checked");
         CHECK(checked_property.is_valid());
         CHECK(checked_property.is_writable());
+        CHECK(checked_property.is_user());
         CHECK(checked_property.is_notifiable());
         CHECK(checked_property.notifier().is_valid());
-        CHECK(checked_property.notifier().name() == "toggled");
+        CHECK(checked_property.notifier().name() == "checked_changed");
         CHECK(checked_property.notifier().param_count() == 1u);
+        CHECK(check_box_t::static_meta_object.user_property().name() == "checked");
 
         scripted_world_t world;
         world.stage = 0;
@@ -442,7 +396,7 @@ int main() {
         CHECK(world.host.children().empty()); // the object (and only the object) is gone
         CHECK(world.host.inner_focus() == nullptr);
 
-        // The next pass re-creates the control; the linked state comes from the store.
+        // The next pass re-creates the control; the USER state comes from the store.
         world.stage = 2;
         world.paint_once();
         CHECK(world.checked);
@@ -492,16 +446,16 @@ int main() {
             CHECK(same_pixels(pooled.image, fresh.image));
             CHECK(pooled.text == fresh.text);
             CHECK(pooled.checked == fresh.checked);
-            CHECK(pooled.toggles == fresh.toggles);
+            CHECK(pooled.changes == fresh.changes);
             CHECK(pooled.host.inner_focus() == nullptr);
             CHECK(fresh.host.inner_focus() == nullptr);
             CHECK(pooled.host.captured_control() == nullptr);
             CHECK(fresh.host.captured_control() == nullptr);
         }
         CHECK(pooled.text == "eq");
-        CHECK(pooled.checked == false); // toggled twice: true on pass 1, false on pass 3
-        CHECK(pooled.toggles == 2);
-        CHECK(fresh.toggles == 2);
+        CHECK(pooled.checked == false); // toggled twice: true after pass 1, false after pass 3
+        CHECK(pooled.changes == 2);
+        CHECK(fresh.changes == 2);
         CHECK(pooled.handle.is_valid()); // the connection was real, so the counter is not vacuous
 
         // The switch can be flipped between passes: the live controls are persisted and discarded,
@@ -518,16 +472,16 @@ int main() {
             CHECK(same_pixels(pooled.image, fresh.image));
             CHECK(pooled.text == fresh.text);
             CHECK(pooled.checked == fresh.checked);
-            CHECK(pooled.toggles == fresh.toggles);
+            CHECK(pooled.changes == fresh.changes);
         }
-        CHECK(pooled.toggles == 2);
-        CHECK(fresh.toggles == 2);
+        CHECK(pooled.changes == 2);
+        CHECK(fresh.changes == 2);
     }
 
     // -----------------------------------------------------------------------
-    // (3) The snapshot boundary: only the property linked to the USER event is state. `checked` is
-    //     writable but not linked, visible/enabled are item_t properties, geometry is not a property
-    //     at all: none of them comes back.
+    // (3) The snapshot boundary: only the writable USER property is state. `checked` is writable but
+    //     an ordinary property, visible/enabled are item_t properties, geometry is not a property at
+    //     all: none of them comes back.
     // -----------------------------------------------------------------------
     {
         im_state_store_t store;
@@ -548,11 +502,11 @@ int main() {
         probe.set_checked(false);
 
         CHECK(store.restore(probe, "probe"));
-        CHECK(probe.text() == "kept"); // the linked property: text's notifier is the USER event
-        CHECK(!probe.checked());       // writable but unlinked: configuration, not state
+        CHECK(probe.text() == "kept"); // the writable USER property: the class's state
+        CHECK(!probe.checked());       // ordinary writable property: configuration, not state
         CHECK(probe.geometry() == (rect_t{ 5, 6, 70, 80 })); // not a property: never stored
-        CHECK(probe.is_visible());     // item_t property: the pass sets it, the store does not
-        CHECK(probe.is_enabled());     // item_t property: same rule
+        CHECK(probe.visible());     // item_t property: the pass sets it, the store does not
+        CHECK(probe.enabled());     // item_t property: same rule
 
         // The owner can forget state explicitly.
         CHECK(store.erase("probe"));
@@ -616,8 +570,8 @@ int main() {
     }
 
     // -----------------------------------------------------------------------
-    // (5) The three controls that had a User event but no value property: radio_button_t::checked,
-    //     slider_t::value and scroll_bar_t::value are state now, so the generic store restores them
+    // (5) The four controls whose state is a writable USER property: radio_button_t::checked,
+    //     slider_t::value, scroll_bar_t::value and line_edit_t::text are restored by the generic store
     //     after the object is collected.
     // -----------------------------------------------------------------------
     {
@@ -625,18 +579,21 @@ int main() {
             radio_button_t::static_meta_object.property("checked");
         CHECK(radio_checked.is_valid());
         CHECK(radio_checked.is_writable());
-        CHECK(radio_checked.notifier().name() == "toggled");
+        CHECK(radio_checked.is_user());
+        CHECK(radio_checked.notifier().name() == "checked_changed");
         CHECK(radio_checked.notifier().param_count() == 1u);
 
         const meta_property_t slider_value = slider_t::static_meta_object.property("value");
         CHECK(slider_value.is_valid());
         CHECK(slider_value.is_writable());
+        CHECK(slider_value.is_user());
         CHECK(slider_value.notifier().name() == "value_changed");
-        CHECK(slider_value.notifier().param_count() == 1u); // the signal, not the bool getter
+        CHECK(slider_value.notifier().param_count() == 1u); // the signal, not the bool flag
 
         const meta_property_t bar_value = scroll_bar_t::static_meta_object.property("value");
         CHECK(bar_value.is_valid());
         CHECK(bar_value.is_writable());
+        CHECK(bar_value.is_user());
         CHECK(bar_value.notifier().name() == "value_changed");
         CHECK(bar_value.notifier().param_count() == 1u);
 
@@ -689,44 +646,40 @@ int main() {
     }
 
     // -----------------------------------------------------------------------
-    // (7) The metadata link itself. The store's selection is not a heuristic: the USER property is
-    //     the event, and the state is the writable property whose notifier resolves to that name.
+    // (7) The metadata rule itself. The store's selection is not a heuristic: the class's USER
+    //     property is the value control() returns, and a WRITABLE one is the state. A READ-ONLY USER
+    //     property is a command result and has no state.
     // -----------------------------------------------------------------------
     {
-        const auto check_link = [](const meta_object_t& meta, std::string_view user_name,
-                                   std::string_view state_name) {
-            const link_info_t info = link_of(meta);
-            CHECK(info.user_present);
-            CHECK(info.user_name == user_name);
-            CHECK(info.states.size() == 1u); // exactly one writable property notifies the event
-            CHECK(!info.states.empty() && info.states.front() == state_name);
+        const auto check_state = [](const meta_object_t& meta, std::string_view user_name, bool writable) {
+            const meta_property_t user = meta.user_property();
+            CHECK(user.is_valid());
+            CHECK(user.name() == user_name);
+            CHECK(user.is_writable() == writable);
         };
-        check_link(check_box_t::static_meta_object, "toggled", "checked");
-        check_link(radio_button_t::static_meta_object, "toggled", "checked");
-        check_link(slider_t::static_meta_object, "value_changed", "value");
-        check_link(scroll_bar_t::static_meta_object, "value_changed", "value");
-        check_link(line_edit_t::static_meta_object, "text_changed", "text");
-
-        // The command event (clicked) stays the control() result channel but no value property
-        // links it: the store must record nothing for a push button.
-        const link_info_t button = link_of(push_button_t::static_meta_object);
-        CHECK(button.user_present); // a command USER event remains, see the report
-        CHECK(button.user_name == "clicked");
-        CHECK(button.states.empty());
+        check_state(check_box_t::static_meta_object, "checked", true);
+        check_state(radio_button_t::static_meta_object, "checked", true);
+        check_state(slider_t::static_meta_object, "value", true);
+        check_state(scroll_bar_t::static_meta_object, "value", true);
+        check_state(line_edit_t::static_meta_object, "text", true);
+        // A command event is a USER property too, but it has no setter: it is not state.
+        check_state(push_button_t::static_meta_object, "clicked", false);
         const meta_property_t button_property = push_button_t::static_meta_object.user_property();
         CHECK(button_property.notifier().is_valid());
-        CHECK(button_property.notifier().name() == "clicked_changed");
+        CHECK(button_property.notifier().name() == "clicked");
         CHECK(button_property.notifier().param_count() == 1u);
 
         // The unified signal has a default argument: a no-argument call means clicked (true).
         push_button_t probe;
         bool default_clicked = false;
-        probe.connect("clicked_changed(bool) const", [&default_clicked](bool clicked) {
+        probe.connect("clicked(bool) const", [&default_clicked](bool clicked) {
             default_clicked = clicked;
         });
-        probe.clicked_changed();
+        probe.clicked();
         CHECK(default_clicked);
 
+        // The store records nothing for a read-only USER property, so control() stays a value and
+        // never becomes a restorable state.
         im_state_store_t store;
         push_button_t pushed;
         store.snapshot(pushed, "button");

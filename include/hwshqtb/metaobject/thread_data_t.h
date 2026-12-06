@@ -9,7 +9,7 @@
 #include <thread>
 
 namespace hwshqtb::metaobject {
-    class event_dispatcher;
+    class event_dispatcher_t;
     class binding_scheduler_t;
     class event_loop_t;
     class thread_t;
@@ -51,7 +51,7 @@ namespace hwshqtb::metaobject {
             thread_t* owner = nullptr;
 
             /// @brief The thread's event dispatcher; created lazily by get_dispatcher().
-            event_dispatcher* dispatcher = nullptr;
+            event_dispatcher_t* dispatcher = nullptr;
 
             /// @brief The thread's binding scheduler; created lazily by
             ///        binding_scheduler_t::current().
@@ -130,7 +130,7 @@ namespace hwshqtb::metaobject {
             /// @brief Get the calling thread's dispatcher.
             /// @return A reference to the thread's dispatcher, created on first use.
             /// @note Defined inline so that public header code can call it.
-            event_dispatcher& get_dispatcher() {
+            event_dispatcher_t& get_dispatcher() {
                 // Only reading here: initialization belongs to current().
                 return (dispatcher != nullptr) ? *dispatcher : current().get_dispatcher();
             }

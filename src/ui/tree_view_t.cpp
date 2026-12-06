@@ -12,6 +12,7 @@
 #include <string_view>
 #include <utility>
 
+#include "detail/item_model_text.h"
 #include "hwshqtb/gui/font_t.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/metaobject/register_object.h"
@@ -19,25 +20,6 @@
 
 namespace hwshqtb::ui {
     namespace {
-        /// @brief The text a model answered for a role: the view itself when the any_t holds one, or a
-        ///        copy in @p owned when it holds a std::string.
-        /// @param value The value the model answered.
-        /// @param owned Storage for a std::string payload; the caller keeps it alive while drawing.
-        /// @return The text to draw; empty when the value holds no string at all.
-        std::string_view text_of(const ::hwshqtb::metaobject::any_t& value, std::string& owned) {
-            if (!value.is_initialized()) {
-                return {};
-            }
-            if (value.is<std::string_view>()) {
-                return value.get<std::string_view>();
-            }
-            if (value.is<std::string>()) {
-                owned = value.get<std::string>();
-                return owned;
-            }
-            return {};
-        }
-
         /// @brief The style's horizontal text padding: the row's leading inset and the gap between the
         ///        expander and the text.
         int text_padding() {
@@ -209,7 +191,7 @@ namespace hwshqtb::ui {
         // a leaf's text lines up with the text of an expandable sibling.
         const int column_left = rect.x() + padding + info.depth * _indentation;
         control_state_t state;
-        state.enabled = is_enabled();
+        state.enabled = enabled();
         if (info.expandable && size > 0) {
             state.checked = is_expanded(info.index);
             const ::hwshqtb::gui::rect_t expander{ column_left,
@@ -229,7 +211,7 @@ namespace hwshqtb::ui {
         }
         std::string owned;
         const std::string_view text =
-            text_of(source->data(info.index, item_role_enum::DISPLAY), owned);
+            detail::text_of(source->data(info.index, item_role_enum::DISPLAY), owned);
         if (text.empty()) {
             return;
         }
@@ -248,27 +230,26 @@ namespace hwshqtb::ui {
         painter.restore();
     }
 
-    bool tree_view_t::interact(const ::hwshqtb::gui::interaction_t& in) {
-        if (!is_enabled()) {
-            return abstract_item_view_t::interact(in);
-        }
-        const bool key_step = in.key != 0 || !in.text_input.empty();
-        if (key_step || !in.mouse_pressed) {
-            return abstract_item_view_t::interact(in);
+    void tree_view_t::device_event(::hwshqtb::gui::device_event_t* event) {
+        const ::hwshqtb::gui::pointer_t& pointer = event->pointer();
+        if (!enabled() || !pointer.pressed) {
+            abstract_item_view_t::device_event(event);
+            return;
         }
         update_layout(); // the expander sits in the destination the current bars leave
-        const int row = expander_row_at(in.mouse);
+        const int row = expander_row_at(pointer.position);
         if (row >= 0) {
             // The expander belongs to the NODE, not to the row: the press toggles it, leaves the
             // current row and the selection alone and takes no pointer capture, so the release that
             // follows cannot activate a row either.
             toggle_expanded(_rows[static_cast<std::size_t>(row)].index);
-            return true;
+            event->accept();
+            return;
         }
-        return abstract_item_view_t::interact(in);
+        abstract_item_view_t::device_event(event);
     }
 
-    bool tree_view_t::handle_extra_key(const ::hwshqtb::gui::interaction_t& in) {
+    bool tree_view_t::handle_extra_key(const ::hwshqtb::gui::input_t& in) {
         if (in.key != ::hwshqtb::gui::interaction_t::left_key
             && in.key != ::hwshqtb::gui::interaction_t::right_key) {
             return false;
@@ -310,7 +291,7 @@ namespace hwshqtb::ui {
         abstract_item_view_t::reset_contents(); // drops the current row, the selection and the offsets
     }
 
-    void tree_view_t::data_change_event(data_change_event_t* event) {
+    void tree_view_t::data_event(data_event_t* event) {
         int first = event->first();
         int last = event->last();
         const int count = visible_row_count();
@@ -335,12 +316,12 @@ namespace hwshqtb::ui {
             update(destination_rect());
             return;
         }
-        abstract_item_view_t::data_change_event(event); // exactly the changed rows
+        abstract_item_view_t::data_event(event); // exactly the changed rows
     }
 
-    void tree_view_t::rows_change_event(rows_change_event_t* event) {
+    void tree_view_t::rows_event(rows_event_t* event) {
         rebuild_visible_rows(); // the rows the view shows come from the model that just changed
-        abstract_item_view_t::rows_change_event(event); // clamps, re-derives the layout, repaints
+        abstract_item_view_t::rows_event(event); // clamps, re-derives the layout, repaints
     }
 
     int tree_view_t::visible_row_of(const item_index_t& index) const {
@@ -399,7 +380,7 @@ namespace hwshqtb::ui {
         }
         std::string owned;
         const std::string_view text =
-            text_of(source->data(index, item_role_enum::DISPLAY), owned);
+            detail::text_of(source->data(index, item_role_enum::DISPLAY), owned);
         if (text.empty()) {
             return 0;
         }

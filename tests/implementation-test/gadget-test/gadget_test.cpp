@@ -4,14 +4,14 @@
 // accessor is the one virtual function dynamic_base_t overrides — but wrong for a plain value type:
 // a vtable inflates sizeof, makes the type non-trivially-copyable, and rules out unions / by-value
 // ABI passing. GADGET declares the same static table WITHOUT the virtual function and WITHOUT the
-// accessor; META_OBJECT(TYPE) defines it exactly as before.
+// accessor; META_OBJECT(TYPE) is unchanged.
 //
 // What this test pins down:
 //  1. class name: TYPE::static_meta_object.class_name() == "point_t";
 //  2. properties: both resolve (name / type / writer), and read() on a gadget returns the value
 //     stored by the setter;
 //  3. methods: "length_squared() const" resolves and invoke() on a point_t returns the right result;
-//  4. enumerations: "axis" resolves (a gadget keeps property / method / enum / class-info support);
+//  4. enumerations: "axis_enum" resolves (a gadget keeps property / method / enum / class-info support);
 //  5. new_instance(): a gadget is constructible — its constructor entry carries the same construct
 //     thunk as an object_t class, the thunk writes the new point_t as a void*, and the caller casts
 //     it back to the class it named;
@@ -75,7 +75,7 @@ public:
 
     int length_squared() const { return _x * _x + _y * _y; }
 
-    enum class axis { horizontal, vertical };
+    enum class axis_enum { horizontal, vertical };
 
 private:
     int _x = 0, _y = 0;
@@ -184,8 +184,8 @@ int main(int argc, char** argv) {
     CHECK(py.writer().name() == "set_y");
     CHECK(px.is_writable());
     CHECK(!px.is_resettable());
-    // Audit of the migrated annotations: every accessor the bare names declare resolves through the
-    // reflection matching (a writer here; no notifier / reseter is declared).
+    // Every accessor the bare names declare resolves through the reflection matching (a writer here;
+    // no notifier / reseter is declared).
     CHECK(!px.is_notifiable());
     CHECK(py.is_writable());
     CHECK(!py.is_resettable());
@@ -221,8 +221,8 @@ int main(int argc, char** argv) {
     // -----------------------------------------------------------------------
     const meta_method_t length = meta.method("length_squared() const");
     CHECK(length.is_valid());
-    // "resolved to a table entry": the handle has a non-empty signature. (has_name() used to spell
-    // this; the predicate is signature().empty() now — is_valid() alone would not do, because a
+    // "resolved to a table entry": the handle has a non-empty signature. (The predicate is
+    // signature().empty() — is_valid() alone would not do, because a
     // deleted / abstract constructor is in the table yet not callable.)
     CHECK(!length.signature().empty());
     CHECK(length.access() == method_access_enum::PUBLIC_SCOPE);   // the only specifier it declares
@@ -246,9 +246,9 @@ int main(int argc, char** argv) {
     // -----------------------------------------------------------------------
     // (4) Enumerations: enums declared inside a gadget are in the table.
     // -----------------------------------------------------------------------
-    const meta_enum_t axis = meta.enumeration("axis");
+    const meta_enum_t axis = meta.enumeration("axis_enum");
     CHECK(axis.is_valid());
-    CHECK(axis.name() == "axis");
+    CHECK(axis.name() == "axis_enum");
     CHECK(axis.scope() == "point_t");
     CHECK(axis.is_scoped());
     CHECK(axis.key_count() == 2u);

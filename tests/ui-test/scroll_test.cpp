@@ -6,8 +6,8 @@
 //     immediate host replays it into each control);
 //  2. scroll_bar_t: the defaults and the style-derived size, the proportional handle, the groove page
 //     (before/after the handle), the handle drag (with the grab offset preserved), the keyboard
-//     (arrows/pages/Home/End), the clamp invariant, the silent setters, the disabled state, the
-//     "announce only a real change" rule, and the User property;
+//     (arrows/pages/Home/End), the clamp invariant, the setters, the disabled state, the
+//     "announce only a real change" rule, and the USER property (the value state);
 //  3. scroll_view_t: set_content ownership (the old content is deleted), the viewport/range
 //     computation with two bars, the AS_NEEDED/ALWAYS_ON/ALWAYS_OFF policies, set_scroll_offset
 //     clamping and content translation, ensure_visible, the wheel, the keyboard (and the content's
@@ -38,13 +38,14 @@
 #include "hwshqtb/metaobject/register_object.h"
 #include "hwshqtb/metaobject/object_t.h"
 #include "hwshqtb/ui/im_host_t.h"
-#include "hwshqtb/ui/input_router_t.h"
+#include "hwshqtb/ui/world_t.h"
 #include "hwshqtb/ui/push_button_t.h"
 #include "hwshqtb/ui/scroll_view_t.h"
 #include "hwshqtb/ui/scroll_bar_t.h"
 #include "hwshqtb/ui/style_t.h"
 #include "hwshqtb/ui/viewport_t.h"
 #include "hwshqtb/ui/widget_t.h"
+#include "step_dispatch_test.h"
 
 using namespace hwshqtb::gui;
 using namespace hwshqtb::metaobject;
@@ -65,21 +66,20 @@ void check(bool ok, const char* what, int line) {
 
 #define CHECK(...) check((__VA_ARGS__), #__VA_ARGS__, __LINE__)
 
-/// @brief The User property's current value of @p widget (false when the class declares none).
-bool user_bool(widget_t& widget) {
+/// @brief The int USER property's current value of @p widget (0 when the class declares none).
+int user_int(widget_t& widget) {
     const meta_property_t user = widget.meta_object()->user_property();
     if (!user.is_valid()) {
-        return false;
+        return 0;
     }
-    return user.read(widget).get<bool>();
+    return user.read(widget).get<int>();
 }
 
 interaction_t press(point_t local) {
     interaction_t in;
     in.mouse = local;
-    in.mouse_down = true;
+    in.buttons = mouse_button_flag::LEFT;
     in.mouse_pressed = true;
-    in.hovered = true;
     return in;
 }
 
@@ -87,15 +87,15 @@ interaction_t release(point_t local, bool inside) {
     interaction_t in;
     in.mouse = local;
     in.mouse_released = true;
-    in.hovered = inside;
     return in;
 }
 
 interaction_t move(point_t local, bool down) {
     interaction_t in;
     in.mouse = local;
-    in.mouse_down = down;
-    in.hovered = true;
+    if (down) {
+        in.buttons = mouse_button_flag::LEFT;
+    }
     return in;
 }
 
@@ -196,26 +196,34 @@ public:
         widget_t(parent) { }
 
     static inline point_t last_wheel{};
-    static inline point_t last_mouse{};
+    static inline point_t last_device_mouse{};
     static inline int wheel_steps = 0;
+    static inline int device_steps = 0;
 
     static void reset() {
         last_wheel = point_t{};
-        last_mouse = point_t{};
+        last_device_mouse = point_t{};
         wheel_steps = 0;
+        device_steps = 0;
     }
 
     extent_t size_hint() const override {
         return extent_t{ 40, 20 };
     }
 
-    bool interact(const interaction_t& in) override {
+    void device_event(device_event_t* event) override {
+        ++device_steps;
+        last_device_mouse = event->pointer().position;
+        // Not consumed: the pointer step keeps bubbling.
+    }
+
+    void input_event(input_event_t* event) override {
+        const input_t& in = event->input();
         if (in.key == 0 && (in.wheel.x() != 0 || in.wheel.y() != 0)) {
-            last_wheel = in.wheel;
-            last_mouse = in.mouse;
+            last_wheel = in.wheel; // a wheel payload has no position: it is a scalar tick delta
             ++wheel_steps;
         }
-        return false; // not consumed: the retained step keeps bubbling
+        // Not consumed: the retained step keeps bubbling.
     }
 
 protected:
@@ -227,7 +235,7 @@ META_REGISTER_TYPE(wheel_probe_t);
 /// @brief Paint @p area into a fresh white image and return it (the pixel checks' helper).
 void paint_area(scroll_view_t& area, image_t& image, painter_t& painter) {
     painter.clear(color_t::white_color());
-    area.render(painter);
+    paint_tree(area, painter, region_t{ painter.clip_rect() });
 }
 
 }  // namespace scroll_test
@@ -267,18 +275,19 @@ int main() {
         // (1a) The RETAINED host: the router delivers the snapshot; the probe reads the wheel and the
         //      mapped mouse position.
         {
-            widget_t root;
-            wheel_probe_t probe{ &root };
+            widget_t& root = *new widget_t;
+            wheel_probe_t& probe = *new wheel_probe_t{ &root };
             root.set_geometry(rect_t{ 0, 0, 100, 100 });
             probe.set_geometry(rect_t{ 0, 0, 40, 20 });
-            input_router_t router{ root };
+            world_t world;
+            world.add_item(&root);
             wheel_probe_t::reset();
             interaction_t in = wheel_step(point_t{ 1, -2 });
             in.mouse = point_t{ 5, 6 };
-            CHECK(!router.dispatch(in)); // the probe does not consume: the step bubbles and ends false
+            CHECK(!world.dispatch_input(in)); // the probe does not consume: the step bubbles and ends false
             CHECK(wheel_probe_t::wheel_steps == 1);
             CHECK(wheel_probe_t::last_wheel == point_t{ 1, -2 });
-            CHECK(wheel_probe_t::last_mouse == point_t{ 5, 6 });
+            CHECK(wheel_probe_t::device_steps == 0); // the wheel is plane-less: no pointer event
         }
 
         // (1b) The IMMEDIATE host: its batch replay copies the wheel into each control's step.
@@ -289,15 +298,15 @@ int main() {
             im_host_t host;
             host.set_geometry(rect_t{ 0, 0, 100, 60 });
             host.set_frame_handler([](im_host_t& driven) { (void)driven.control("wheel_probe_t", "p"); });
-            host.render(painter);
+            paint_tree(host, painter, region_t{ painter.clip_rect() });
             wheel_probe_t::reset();
             interaction_t in = wheel_step(point_t{ -1, 3 });
             in.mouse = point_t{ 5, 6 };
-            CHECK(host.interact(in));
-            host.render(painter);
+            CHECK(dispatch_step(host, in));
+            paint_tree(host, painter, region_t{ painter.clip_rect() });
             CHECK(wheel_probe_t::wheel_steps == 1);
             CHECK(wheel_probe_t::last_wheel == point_t{ -1, 3 });
-            CHECK(wheel_probe_t::last_mouse == point_t{ 5, 6 });
+            CHECK(wheel_probe_t::last_device_mouse == point_t{ 5, 6 }); // the replayed pointer level
             painter.end();
         }
     }
@@ -320,7 +329,8 @@ int main() {
               == extent_t{ style.pixel_metric(pixel_metric_enum::SCROLL_BAR_LENGTH),
                            style.pixel_metric(pixel_metric_enum::SCROLL_BAR_THICKNESS) });
         CHECK(scroll_bar_t::static_meta_object.user_property().is_valid());
-        CHECK(scroll_bar_t::static_meta_object.user_property().name() == "value_changed");
+        CHECK(scroll_bar_t::static_meta_object.user_property().name() == "value");
+        CHECK(scroll_bar_t::static_meta_object.user_property().is_writable()); // state: snapshotted
         CHECK(!scroll_view_t::static_meta_object.user_property().is_valid());
         CHECK(scroll_view_t().focus_policy() == focus_policy_enum::STRONG_FOCUS);
     }
@@ -345,41 +355,42 @@ int main() {
         });
 
         // The handle sits at the top for value 0; a press BELOW it pages towards the maximum.
-        CHECK(bar.interact(press(point_t{ 7, 100 })));
+        CHECK(dispatch_step(bar, press(point_t{ 7, 100 })));
         CHECK(bar.value() == 10);
         CHECK(changes == 1);
         CHECK(last_value == 10);
-        CHECK(bar.value_changed());
-        CHECK(user_bool(bar));
+        CHECK(user_int(bar) == 10);      // the USER property is the value state
         // A groove page is a press-only action: the bar does not grab the pointer, so the release is
         // not its step (the host's implicit grab still delivers it).
-        CHECK(!bar.interact(release(point_t{ 7, 100 }, true)));
-        CHECK(!bar.interact(move(point_t{ 7, 100 }, false)));
-        CHECK(!bar.value_changed()); // the next driven frame clears the event
+        CHECK(!dispatch_step(bar, release(point_t{ 7, 100 }, true)));
+        CHECK(!dispatch_step(bar, move(point_t{ 7, 100 }, false)));
+        CHECK(bar.value() == 10);        // a driven frame without input changes nothing
+        CHECK(changes == 1);
+        CHECK(user_int(bar) == 10);
 
         // One more page towards the maximum.
-        CHECK(bar.interact(press(point_t{ 7, 100 }))); // handle 10..25 -> still below
+        CHECK(dispatch_step(bar, press(point_t{ 7, 100 }))); // handle 10..25 -> still below
         CHECK(bar.value() == 20);
-        CHECK(!bar.interact(release(point_t{ 7, 100 }, true)));
+        CHECK(!dispatch_step(bar, release(point_t{ 7, 100 }, true)));
         // A press ABOVE the handle pages back towards the minimum.
-        CHECK(bar.interact(press(point_t{ 7, 5 }))); // handle 20..35 -> above it
+        CHECK(dispatch_step(bar, press(point_t{ 7, 5 }))); // handle 20..35 -> above it
         CHECK(bar.value() == 10);
-        CHECK(!bar.interact(release(point_t{ 7, 5 }, true)));
+        CHECK(!dispatch_step(bar, release(point_t{ 7, 5 }, true)));
 
         // Drag: grab the handle at its top (value 20 -> handle start 20), then move.
         bar.set_value(20); // silent
         const int changes_before = changes;
-        CHECK(bar.interact(press(point_t{ 7, 22 }))); // inside the handle (start 20, length 16)
+        CHECK(dispatch_step(bar, press(point_t{ 7, 22 }))); // inside the handle (start 20, length 16)
         CHECK(bar.value() == 20);                    // grabbing the handle does not jump
         CHECK(changes == changes_before);
-        CHECK(bar.interact(move(point_t{ 7, 74 }, true))); // start 72 -> value 69
+        CHECK(dispatch_step(bar, move(point_t{ 7, 74 }, true))); // start 72 -> value 69
         CHECK(bar.value() == 69);
         CHECK(changes == changes_before + 1);
-        CHECK(bar.interact(move(point_t{ 7, 500 }, true))); // far outside: clamped to the maximum
+        CHECK(dispatch_step(bar, move(point_t{ 7, 500 }, true))); // far outside: clamped to the maximum
         CHECK(bar.value() == 100);
-        CHECK(bar.interact(release(point_t{ 7, 500 }, true)));
+        CHECK(dispatch_step(bar, release(point_t{ 7, 500 }, true)));
         CHECK(bar.value() == 100);
-        CHECK(!bar.interact(release(point_t{ 7, 500 }, true))); // no drag: the release is not ours
+        CHECK(!dispatch_step(bar, release(point_t{ 7, 500 }, true))); // no drag: the release is not ours
 
         // The clamp invariant; the setters are silent.
         bar.set_value(1000);
@@ -400,10 +411,10 @@ int main() {
         bar.set_value(15);
         const int disabled_changes = changes;
         bar.set_enabled(false);
-        CHECK(!bar.interact(press(point_t{ 7, 100 })));
-        CHECK(!bar.interact(move(point_t{ 7, 30 }, true)));
-        CHECK(!bar.interact(release(point_t{ 7, 100 }, true)));
-        CHECK(!bar.interact(key_press(interaction_t::down_key)));
+        CHECK(!dispatch_step(bar, press(point_t{ 7, 100 })));
+        CHECK(!dispatch_step(bar, move(point_t{ 7, 30 }, true)));
+        CHECK(!dispatch_step(bar, release(point_t{ 7, 100 }, true)));
+        CHECK(!dispatch_step(bar, key_press(interaction_t::down_key)));
         CHECK(bar.value() == 15);
         CHECK(changes == disabled_changes);
     }
@@ -412,48 +423,49 @@ int main() {
     // (4) scroll_bar_t keyboard: arrows/pages/Home/End, "consumed but silent" at the bounds.
     // -----------------------------------------------------------------------
     {
-        scroll_bar_t bar;
+        scroll_bar_t& bar = *new scroll_bar_t;
         bar.set_geometry(rect_t{ 0, 0, 14, 120 });
         bar.set_range(0, 100);
         bar.set_value(50);       // silent
         int changes = 0;
         bar.connect("value_changed(int) const", [&changes]() { ++changes; });
-        input_router_t router{ bar }; // the bar is its own root item
+        world_t world;
+        world.add_item(&bar); // the bar is its own root item
 
-        CHECK(!bar.interact(key_press(interaction_t::down_key))); // no focus: not ours
+        CHECK(!dispatch_step(bar, key_press(interaction_t::down_key))); // no focus: not ours
         CHECK(bar.value() == 50);
 
-        router.set_focus(&bar);
-        CHECK(bar.has_focus());
-        CHECK(router.dispatch(key_press(interaction_t::down_key)));
+        world.set_focus(&bar);
+        CHECK(bar.focused());
+        CHECK(world.dispatch_input(key_press(interaction_t::down_key)));
         CHECK(bar.value() == 51);
         CHECK(changes == 1);
-        CHECK(bar.value_changed());
-        (void)router.dispatch(key_release(interaction_t::down_key));
+        CHECK(user_int(bar) == 51);
+        (void)world.dispatch_input(key_release(interaction_t::down_key));
 
-        CHECK(router.dispatch(key_press(interaction_t::up_key)));
+        CHECK(world.dispatch_input(key_press(interaction_t::up_key)));
         CHECK(bar.value() == 50);
-        (void)router.dispatch(key_release(interaction_t::up_key));
-        CHECK(router.dispatch(key_press(interaction_t::page_down_key)));
+        (void)world.dispatch_input(key_release(interaction_t::up_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::page_down_key)));
         CHECK(bar.value() == 60);
-        (void)router.dispatch(key_release(interaction_t::page_down_key));
-        CHECK(router.dispatch(key_press(interaction_t::page_up_key)));
+        (void)world.dispatch_input(key_release(interaction_t::page_down_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::page_up_key)));
         CHECK(bar.value() == 50);
-        (void)router.dispatch(key_release(interaction_t::page_up_key));
-        CHECK(router.dispatch(key_press(interaction_t::end_key)));
+        (void)world.dispatch_input(key_release(interaction_t::page_up_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::end_key)));
         CHECK(bar.value() == 100);
-        (void)router.dispatch(key_release(interaction_t::end_key));
-        CHECK(router.dispatch(key_press(interaction_t::home_key)));
+        (void)world.dispatch_input(key_release(interaction_t::end_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::home_key)));
         CHECK(bar.value() == 0);
-        (void)router.dispatch(key_release(interaction_t::home_key));
+        (void)world.dispatch_input(key_release(interaction_t::home_key));
 
-        // At the minimum: consumed, no change, no signal, no User event.
+        // At the minimum: consumed, no change, no signal.
         const int before = changes;
-        CHECK(router.dispatch(key_press(interaction_t::up_key)));
+        CHECK(world.dispatch_input(key_press(interaction_t::up_key)));
         CHECK(bar.value() == 0);
         CHECK(changes == before);
-        CHECK(!bar.value_changed());
-        (void)router.dispatch(key_release(interaction_t::up_key));
+        CHECK(user_int(bar) == 0);
+        (void)world.dispatch_input(key_release(interaction_t::up_key));
     }
 
     // -----------------------------------------------------------------------
@@ -469,14 +481,14 @@ int main() {
         bar.set_range(0, 100);
         painter.clear(color_t::white_color());
         bar.set_value(0);
-        bar.render(painter);
+        paint_tree(bar, painter, region_t{ painter.clip_rect() });
         const color_t top_at_start = image.pixel(7, 2);
         const color_t bottom_at_start = image.pixel(7, 112);
         CHECK(top_at_start == image.pixel(7, 8));   // the whole handle is one colour
         CHECK(top_at_start != bottom_at_start);     // ... and the groove is another
         painter.clear(color_t::white_color());
         bar.set_value(100);
-        bar.render(painter);
+        paint_tree(bar, painter, region_t{ painter.clip_rect() });
         CHECK(image.pixel(7, 112) == top_at_start); // the handle moved to the far end
         CHECK(image.pixel(7, 2) == bottom_at_start);
         painter.end();
@@ -511,8 +523,8 @@ int main() {
 
         area.set_geometry(rect_t{ 0, 0, 100, 80 });
         // Content 200x150, viewport 86x66 (both bars needed) -> ranges 114 / 84.
-        CHECK(area.vertical_scroll_bar()->is_visible());
-        CHECK(area.horizontal_scroll_bar()->is_visible());
+        CHECK(area.vertical_scroll_bar()->visible());
+        CHECK(area.horizontal_scroll_bar()->visible());
         CHECK(area.horizontal_scroll_bar()->maximum() == 200 - (100 - thickness));
         CHECK(area.vertical_scroll_bar()->maximum() == 150 - (80 - thickness));
         CHECK(area.horizontal_scroll_bar()->page_step() == 100 - thickness);
@@ -542,16 +554,16 @@ int main() {
         area.set_content(small);
         CHECK(first_guard.data() == nullptr); // the replaced content was deleted (Qt's setWidget)
         CHECK(area.scroll_bar_policy() == scroll_bar_policy_enum::AS_NEEDED);
-        CHECK(area.vertical_scroll_bar()->is_visible() == false);
-        CHECK(area.horizontal_scroll_bar()->is_visible() == false);
+        CHECK(area.vertical_scroll_bar()->visible() == false);
+        CHECK(area.horizontal_scroll_bar()->visible() == false);
         CHECK(area.scroll_offset() == point_t{});
         area.set_scroll_bar_policy(scroll_bar_policy_enum::ALWAYS_ON);
-        CHECK(area.vertical_scroll_bar()->is_visible());
-        CHECK(area.horizontal_scroll_bar()->is_visible());
+        CHECK(area.vertical_scroll_bar()->visible());
+        CHECK(area.horizontal_scroll_bar()->visible());
         CHECK(area.vertical_scroll_bar()->maximum() == 0); // nothing to scroll, still shown
         area.set_scroll_bar_policy(scroll_bar_policy_enum::ALWAYS_OFF);
-        CHECK(!area.vertical_scroll_bar()->is_visible());
-        CHECK(!area.horizontal_scroll_bar()->is_visible());
+        CHECK(!area.vertical_scroll_bar()->visible());
+        CHECK(!area.horizontal_scroll_bar()->visible());
         CHECK(area.size_hint() == extent_t{ 50, 40 }); // ALWAYS_OFF reserves no bar thickness
         area.set_scroll_bar_policy(scroll_bar_policy_enum::AS_NEEDED);
         CHECK(area.size_hint() == extent_t{ 50 + thickness, 40 + thickness });
@@ -561,8 +573,8 @@ int main() {
         // already holds) is the public step that re-derives the scroll state.
         small->set_fixed_size(extent_t{ 300, 90 });
         area.set_scroll_offset(area.scroll_offset());
-        CHECK(area.vertical_scroll_bar()->is_visible());
-        CHECK(area.horizontal_scroll_bar()->is_visible());
+        CHECK(area.vertical_scroll_bar()->visible());
+        CHECK(area.horizontal_scroll_bar()->visible());
         CHECK(area.horizontal_scroll_bar()->maximum() == 300 - (100 - thickness));
         CHECK(area.vertical_scroll_bar()->maximum() == 90 - (80 - thickness));
 
@@ -577,8 +589,8 @@ int main() {
         area.set_content(nullptr);
         CHECK(area.content() == nullptr);
         CHECK(guard.data() == nullptr);
-        CHECK(!area.vertical_scroll_bar()->is_visible());
-        CHECK(!area.horizontal_scroll_bar()->is_visible());
+        CHECK(!area.vertical_scroll_bar()->visible());
+        CHECK(!area.horizontal_scroll_bar()->visible());
     }
 
     // -----------------------------------------------------------------------
@@ -591,7 +603,7 @@ int main() {
         const int thickness = style.pixel_metric(pixel_metric_enum::SCROLL_BAR_THICKNESS);
         CHECK(wheel_pixels == 16);
 
-        scroll_view_t area;
+        scroll_view_t& area = *new scroll_view_t;
         auto* const content = new canvas_t;
         content->set_hint(extent_t{ 200, 150 });
         content->set_fixed_size(extent_t{ 200, 150 });
@@ -602,11 +614,11 @@ int main() {
         CHECK(max_x == 114 && max_y == 84);
 
         // One notch away from the user (y = -1) scrolls DOWN (the offset grows); x grows it too.
-        CHECK(area.interact(wheel_step(point_t{ 0, -1 })));
+        CHECK(dispatch_step(area, wheel_step(point_t{ 0, -1 })));
         CHECK(area.scroll_offset() == point_t{ 0, wheel_pixels });
-        CHECK(area.interact(wheel_step(point_t{ 1, 0 })));
+        CHECK(dispatch_step(area, wheel_step(point_t{ 1, 0 })));
         CHECK(area.scroll_offset() == point_t{ wheel_pixels, wheel_pixels });
-        CHECK(area.interact(wheel_step(point_t{ 0, 1 })));
+        CHECK(dispatch_step(area, wheel_step(point_t{ 0, 1 })));
         CHECK(area.scroll_offset() == point_t{ wheel_pixels, 0 }); // away from the user: back up
         CHECK(content->geometry() == rect_t{ 0, 0, 200, 150 }); // the content never moves
         CHECK(area.source_rect() == (rect_t{ wheel_pixels, 0, 86, 66 }));
@@ -615,46 +627,47 @@ int main() {
 
         // Clamped at the boundaries; a step that cannot move is not consumed (it keeps bubbling).
         area.set_scroll_offset(point_t{ max_x, max_y });
-        CHECK(!area.interact(wheel_step(point_t{ 0, -1 })));
+        CHECK(!dispatch_step(area, wheel_step(point_t{ 0, -1 })));
         CHECK(area.scroll_offset() == point_t{ max_x, max_y });
         area.set_scroll_offset(point_t{ 0, 0 });
-        CHECK(!area.interact(wheel_step(point_t{ 0, 1 })));
+        CHECK(!dispatch_step(area, wheel_step(point_t{ 0, 1 })));
         CHECK(area.scroll_offset() == point_t{ 0, 0 });
-        CHECK(!area.interact(move(point_t{ 5, 5 }, false))); // a plain mouse step is not the area's
+        CHECK(!dispatch_step(area, move(point_t{ 5, 5 }, false))); // a plain mouse step is not the area's
 
         // Keyboard: the area must hold the focus; the page step is the viewport extent.
-        input_router_t router{ area };
-        CHECK(!area.interact(key_press(interaction_t::down_key))); // no focus: not ours
+        world_t world;
+        world.add_item(&area);
+        CHECK(!dispatch_step(area, key_press(interaction_t::down_key))); // no focus: not ours
         CHECK(area.scroll_offset() == point_t{ 0, 0 });
-        router.set_focus(&area);
-        CHECK(area.has_focus());
-        CHECK(router.dispatch(key_press(interaction_t::down_key)));
+        world.set_focus(&area);
+        CHECK(area.focused());
+        CHECK(world.dispatch_input(key_press(interaction_t::down_key)));
         CHECK(area.scroll_offset() == point_t{ 0, 1 }); // single_step
-        (void)router.dispatch(key_release(interaction_t::down_key));
-        CHECK(router.dispatch(key_press(interaction_t::right_key)));
+        (void)world.dispatch_input(key_release(interaction_t::down_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::right_key)));
         CHECK(area.scroll_offset() == point_t{ 1, 1 });
-        (void)router.dispatch(key_release(interaction_t::right_key));
-        CHECK(router.dispatch(key_press(interaction_t::page_down_key)));
+        (void)world.dispatch_input(key_release(interaction_t::right_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::page_down_key)));
         CHECK(area.scroll_offset() == point_t{ 1, 1 + (80 - thickness) });
-        (void)router.dispatch(key_release(interaction_t::page_down_key));
-        CHECK(router.dispatch(key_press(interaction_t::end_key)));
+        (void)world.dispatch_input(key_release(interaction_t::page_down_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::end_key)));
         CHECK(area.scroll_offset() == point_t{ max_x, max_y });
-        (void)router.dispatch(key_release(interaction_t::end_key));
-        CHECK(router.dispatch(key_press(interaction_t::home_key)));
+        (void)world.dispatch_input(key_release(interaction_t::end_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::home_key)));
         CHECK(area.scroll_offset() == point_t{ 0, 0 });
-        (void)router.dispatch(key_release(interaction_t::home_key));
+        (void)world.dispatch_input(key_release(interaction_t::home_key));
 
         // A focused control INSIDE the content wins over the area: the key never reaches the area.
         auto* const button = new push_button_t(content);
         button->set_geometry(rect_t{ 0, 0, 40, 26 });
-        router.set_focus(button);
-        CHECK(button->has_focus());
-        CHECK(!area.has_focus());
+        world.set_focus(button);
+        CHECK(button->focused());
+        CHECK(!area.focused());
         const point_t before = area.scroll_offset();
-        CHECK(!router.dispatch(key_press(interaction_t::down_key))); // the button ignores it, no bubble
+        CHECK(!world.dispatch_input(key_press(interaction_t::down_key))); // the button ignores it, no bubble
         CHECK(area.scroll_offset() == before);
-        (void)router.dispatch(key_release(interaction_t::down_key));
-        CHECK(!area.interact(key_press(interaction_t::down_key))); // defensive: area refuses too
+        (void)world.dispatch_input(key_release(interaction_t::down_key));
+        CHECK(!dispatch_step(area, key_press(interaction_t::down_key))); // defensive: area refuses too
     }
 
     // -----------------------------------------------------------------------
@@ -750,7 +763,7 @@ int main() {
         const rect_t area_rect{ 0, 0, viewport_extent.width() + thickness,
                                 viewport_extent.height() + thickness };
 
-        scroll_view_t area;
+        scroll_view_t& area = *new scroll_view_t;
         auto* const content = new canvas_t;
         content->set_hint(content_extent);
         content->set_fixed_size(content_extent);
@@ -761,8 +774,8 @@ int main() {
         inside->set_text("in");
         inside->set_geometry(rect_t{ 10, 10, 40, 26 });
 
-        CHECK(area.vertical_scroll_bar()->is_visible());
-        CHECK(area.horizontal_scroll_bar()->is_visible());
+        CHECK(area.vertical_scroll_bar()->visible());
+        CHECK(area.horizontal_scroll_bar()->visible());
         // The content really does overflow the area: that is what makes the clip observable at all.
         CHECK(content->geometry() == rect_t{ 0, 0, 400, 400 });
         CHECK(content->geometry().width() > area_rect.width());
@@ -781,20 +794,20 @@ int main() {
 
         // 1. A point on the VERTICAL bar hits the bar, not the content: the content's rectangle
         //    covers that column, so only the clip keeps it out.
-        CHECK((area.hit(bar_point) == area.vertical_scroll_bar()));
-        CHECK((area.hit(h_bar_point) == area.horizontal_scroll_bar()));
+        CHECK((area.hit(ray_t::from_point(bar_point)) == area.vertical_scroll_bar()));
+        CHECK((area.hit(ray_t::from_point(h_bar_point)) == area.horizontal_scroll_bar()));
         // The content is not the answer for either bar band, which is the defect itself.
-        CHECK((area.hit(bar_point) != content));
-        CHECK((area.hit(h_bar_point) != content));
+        CHECK((area.hit(ray_t::from_point(bar_point)) != content));
+        CHECK((area.hit(ray_t::from_point(h_bar_point)) != content));
 
         // 2. A point inside the VIEWPORT still hits the content, and inside the content's own child
         //    it hits that child: the clip must not cut the visible part away as well.
-        CHECK((area.hit(point_t{ 100, 60 }) == content));
-        CHECK((area.hit(point_t{ 20, 20 }) == inside));
+        CHECK((area.hit(ray_t::from_point(point_t{ 100, 60 })) == content));
+        CHECK((area.hit(ray_t::from_point(point_t{ 20, 20 })) == inside));
 
         // 3. A point inside the AREA but outside the viewport (the corner no bar covers) must not hit
         //    the content: hit() answers nullptr, i.e. the area itself owns it.
-        CHECK((area.hit(corner_point) == nullptr));
+        CHECK((area.hit(ray_t::from_point(corner_point)) == nullptr));
 
         // The clip does not follow the scroll offset: the source region moves over the content, the
         // window it is shown through does not, and the content's own geometry stays at the origin.
@@ -802,21 +815,22 @@ int main() {
         CHECK(content->geometry() == rect_t{ 0, 0, 400, 400 });
         CHECK(area.source_rect() == (rect_t{ 100, 100, 200, 120 }));
         CHECK((area.items_rect(*content) == rect_t{ 0, 0, 200, 120 }));
-        CHECK((area.hit(bar_point) == area.vertical_scroll_bar()));
-        CHECK((area.hit(point_t{ 100, 60 }) == content));
-        CHECK((area.hit(corner_point) == nullptr));
+        CHECK((area.hit(ray_t::from_point(bar_point)) == area.vertical_scroll_bar()));
+        CHECK((area.hit(ray_t::from_point(point_t{ 100, 60 })) == content));
+        CHECK((area.hit(ray_t::from_point(corner_point)) == nullptr));
         area.set_scroll_offset(point_t{ 0, 0 });
 
         // The same answers through the ROUTER, which is what a real host uses: the press lands on the
         // bar and pages it. With the content winning the hit test the bar never saw the press, so its
         // value and the area's offset stayed where they were.
-        input_router_t router{ area };
+        world_t world;
+        world.add_item(&area);
         const int bar_value_before = area.vertical_scroll_bar()->value();
         CHECK(bar_value_before == 0);
-        CHECK(router.dispatch(press(bar_point))); // the bar takes the press (its implicit grab too)
+        CHECK(world.dispatch_input(press(bar_point))); // the bar takes the press (its implicit grab too)
         CHECK(area.vertical_scroll_bar()->value() > bar_value_before);
         CHECK(area.scroll_offset().y() == area.vertical_scroll_bar()->value());
-        (void)router.dispatch(release(bar_point, true));
+        (void)world.dispatch_input(release(bar_point, true));
     }
 
     // -----------------------------------------------------------------------
@@ -843,7 +857,7 @@ int main() {
         painter_t painter{ image };
         painter.begin();
         painter.clear(color_t::white_color());
-        viewport.render(painter);
+        paint_tree(viewport, painter, region_t{ painter.clip_rect() });
         // The content's (8, 10) lands on the destination's (30, 40), so its (10, 12) marker lands
         // on (32, 42): this is the source -> destination translation itself.
         CHECK(image.pixel(30, 40) == viewport_canvas_t::fill_color);
@@ -863,7 +877,7 @@ int main() {
         painter_t moved_painter{ moved };
         moved_painter.begin();
         moved_painter.clear(color_t::white_color());
-        viewport.render(moved_painter);
+        paint_tree(viewport, moved_painter, region_t{ moved_painter.clip_rect() });
         CHECK(moved.pixel(62, 22) == viewport_canvas_t::first_marker);
         CHECK(moved.pixel(32, 42) != viewport_canvas_t::first_marker); // the old place is not painted
         moved_painter.end();
@@ -873,7 +887,7 @@ int main() {
         painter_t other_painter{ other_region };
         other_painter.begin();
         other_painter.clear(color_t::white_color());
-        viewport.render(other_painter);
+        paint_tree(viewport, other_painter, region_t{ other_painter.clip_rect() });
         CHECK(other_region.pixel(64, 24) == viewport_canvas_t::second_marker);
         CHECK(other_region.pixel(61, 21) == viewport_canvas_t::fill_color);
         other_painter.end();

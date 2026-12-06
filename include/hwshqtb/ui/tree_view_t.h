@@ -133,13 +133,14 @@ namespace hwshqtb::ui {
         ///       changes the scroll range, never the hint.
         ::hwshqtb::gui::extent_t size_hint() const override;
 
-        /// @brief Drive the inherited input, and toggle a node when the press lands on its expander.
-        /// @param in The input snapshot, in this view's local coordinates.
-        /// @return true when the view consumed the step.
+        /// @brief Drive the inherited pointer input, and toggle a node when the press lands on its
+        ///        expander.
+        /// @param event The pointer step; event->pointer().position is in this view's coordinates.
+        /// @note The accept bit answers whether the view consumed the step.
         /// @note A press on an expander toggles that node and touches neither the current row nor the
         ///       selection, and it records no pressed row, so the release that follows cannot activate
         ///       a row either.
-        bool interact(const ::hwshqtb::gui::interaction_t& in) override;
+        void device_event(::hwshqtb::gui::device_event_t* event) override;
 
         /// @brief Emitted when a node's expanded state actually changed.
         /// @param index The node.
@@ -161,17 +162,17 @@ namespace hwshqtb::ui {
         /// @note A changed text width moves the cached content width; the whole destination is then
         ///       damaged instead, because the rows' geometry moved with the horizontal range.
         [[= ::hwshqtb::metaobject::make_hidden()]]
-        void data_change_event(data_change_event_t* event) override;
+        void data_event(data_event_t* event) override;
 
         /// @brief Rebuild the visible list after an insert/remove, then let the base clamp the rows.
         [[= ::hwshqtb::metaobject::make_hidden()]]
-        void rows_change_event(rows_change_event_t* event) override;
+        void rows_event(rows_event_t* event) override;
 
         /// @brief Handle Left (collapse, or move to the parent) and Right (expand, or move to the first
         ///        child); every other key goes to the base.
         /// @param in The key step.
         /// @return true for Left/Right, false otherwise.
-        bool handle_extra_key(const ::hwshqtb::gui::interaction_t& in) override;
+        bool handle_extra_key(const ::hwshqtb::gui::input_t& in) override;
 
         /// @brief Forget every expansion and rebuild the visible list before the base resets the rows.
         void reset_contents() override;

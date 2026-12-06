@@ -1,8 +1,8 @@
 #ifndef HWSHQTB__GUI__PAINT_DEVICE_H
 #define HWSHQTB__GUI__PAINT_DEVICE_H
 
-/// @file paint_device_t.h
-/// @brief paint_device_t: a drawing target of the GUI layer (QPaintDevice's minimal form).
+/// @file device_t.h
+/// @brief device_t: a drawing target of the GUI layer (QPaintDevice's minimal form).
 
 #include "hwshqtb/gui/export.h"
 #include "hwshqtb/gui/geometry.h"
@@ -24,13 +24,13 @@ namespace hwshqtb::gui {
     /// @par Deliberately absent (H2)
     /// No DPI/metrics accessors yet: high-DPI support is deferred to a later stage, and the
     /// interface can grow without breaking existing devices.
-    class HWSHQTB_GUI_EXPORT paint_device_t {
+    class HWSHQTB_GUI_EXPORT device_t {
     public:
-        paint_device_t() = default;
-        virtual ~paint_device_t() = default;
+        device_t() = default;
+        virtual ~device_t() = default;
 
-        paint_device_t(const paint_device_t&) = delete;
-        paint_device_t& operator=(const paint_device_t&) = delete;
+        device_t(const device_t&) = delete;
+        device_t& operator=(const device_t&) = delete;
 
         /// @brief The device extent in device pixels.
         virtual extent_t size() const noexcept = 0;

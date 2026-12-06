@@ -7,15 +7,15 @@
 #include <stdexcept>
 #include <utility>
 
-#include "detail/offscreen_platform_window.h"
+#include "detail/offscreen_platform_window_t.h"
 
 namespace hwshqtb::gui::detail {
     /// @brief The construction hand-off: the platform itself, plus the pointer the pixel query keeps.
-    struct offscreen_window_seed {
+    struct offscreen_window_seed_t {
         /// @brief The platform half, handed to window_t (which owns it from then on).
-        std::unique_ptr<offscreen_platform_window> owned;
+        std::unique_ptr<offscreen_platform_window_t> owned;
         /// @brief The same object, borrowed for offscreen_window_t::pixel().
-        offscreen_platform_window* borrowed = nullptr;
+        offscreen_platform_window_t* borrowed = nullptr;
     };
 }
 
@@ -27,12 +27,12 @@ namespace hwshqtb::gui {
         /// @throws std::invalid_argument when @p size is empty, under THIS class's name: the shared
         ///         offscreen surface reports the same failure for image_t, and a public window must not
         ///         blame another type.
-        detail::offscreen_window_seed make_seed(extent_t size) {
+        detail::offscreen_window_seed_t make_seed(extent_t size) {
             if (size.isEmpty()) {
                 throw std::invalid_argument("offscreen_window_t: the extent must be positive");
             }
-            auto owned = std::make_unique<detail::offscreen_platform_window>(size);
-            detail::offscreen_window_seed seed;
+            auto owned = std::make_unique<detail::offscreen_platform_window_t>(size);
+            detail::offscreen_window_seed_t seed;
             seed.borrowed = owned.get();
             seed.owned = std::move(owned);
             return seed;
@@ -42,7 +42,7 @@ namespace hwshqtb::gui {
     offscreen_window_t::offscreen_window_t(extent_t size):
         offscreen_window_t(make_seed(size)) { }
 
-    offscreen_window_t::offscreen_window_t(detail::offscreen_window_seed seed):
+    offscreen_window_t::offscreen_window_t(detail::offscreen_window_seed_t seed):
         // The base takes ownership first; seed.borrowed is a separate copy of the pointer, so it stays
         // valid while the platform object (now owned by window_t) is alive.
         window_t(std::move(seed.owned)),
@@ -53,9 +53,6 @@ namespace hwshqtb::gui {
     color_t offscreen_window_t::pixel(int x, int y) const noexcept {
         // _platform is non-null for every fully constructed object (the public constructor always
         // seeds it) and the platform outlives this class's members, because window_t destroys it.
-        if (_platform == nullptr) {
-            return color_t::transparent_color();
-        }
         return _platform->pixel(x, y);
     }
 }

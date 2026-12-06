@@ -83,7 +83,7 @@ namespace hwshqtb::metaobject {
     /// through clone() (for paths that need a copy of the event).
     /// @note The copy constructor is protected (the same idea as Qt's Q_EVENT_DISABLE_COPY): users
     ///       cannot copy an event by value, while derived classes and clone() can.
-    /// @sa event_dispatcher
+    /// @sa event_dispatcher_t
     class HWSHQTB_EXPORT event_t {
     public:
         /// @brief Construct with the given type.
@@ -148,10 +148,15 @@ namespace hwshqtb::metaobject {
         void ignore() noexcept;
 
         /// @brief Register a user event type (QEvent::registerEventType).
-        /// @param hint The desired id; -1 or an invalid value means allocate automatically.
-        /// @return The registered type; event_type_enum::NONE when MaxUser is exceeded.
+        /// @param hint The desired id; -1 or a value outside [USER, MAX_USER] means allocate
+        ///        automatically.
+        /// @return The registered type; event_type_enum::NONE once every id of the user range is
+        ///         taken.
         /// @note noexcept; thread-safe (atomic counter).
-        /// @note Simplification: duplicate hints are not detected (Qt does detect them).
+        /// @note Simplification: duplicate hints are not detected (Qt does detect them), so the same
+        ///       explicit id is returned on every request for it.
+        /// @note The answer is sticky once the range is exhausted: it stays NONE, because the counter
+        ///       never wraps back into the core ids.
         static event_type_enum register_event_type(int hint = -1) noexcept;
 
         /// @brief Clone this event.
@@ -179,7 +184,7 @@ namespace hwshqtb::metaobject {
         event_t(const event_t& other) = default;
 
     private:
-        friend class event_dispatcher;
+        friend class event_dispatcher_t;
         friend class core_application;
 
         /// @brief Mark the event as spontaneous (only the send_event path calls this).
@@ -196,6 +201,51 @@ namespace hwshqtb::metaobject {
 
         /// @brief Whether the event was already posted by post_event (the poster owns it).
         bool _posted = false;
+    };
+
+    /// @brief Quit-request event (QEvent::Quit).
+    ///
+    /// The event loop owns this request: event_loop_t::quit_event() leaves the running loop, and the
+    /// accept bit reports that the request was taken.
+    /// @note Merging is the default (the earlier request survives): a queued quit request is
+    ///       idempotent, so dropping a second one loses nothing.
+    class HWSHQTB_EXPORT quit_event_t: public event_t {
+    public:
+        /// @brief Construct the quit request.
+        /// @note noexcept.
+        quit_event_t() noexcept;
+
+        /// @brief Destructor.
+        ~quit_event_t() override;
+
+        /// @brief Clone.
+        /// @return A newly allocated copy of the event.
+        quit_event_t* clone() const override;
+    };
+
+    /// @brief A repaint request is due (QEvent::UpdateRequest equivalent).
+    ///
+    /// ONE request type for both deliveries of a frame request: posting it queues the request on the
+    /// update path, and a later posted request for the same receiver is dropped while an earlier one is
+    /// still pending (Qt's QApplication::compressEvent rule); sending it dispatches the same request
+    /// synchronously on the immediate repaint path, so the receiver finishes handling it before the
+    /// send returns and nothing is coalesced. The event carries no payload: the receiver decides what
+    /// its frame paints when it handles the request.
+    /// @note It is NOT a paint pass. A receiver that handles the request prepares its frame (the
+    ///       damage it owns, the window it publishes to, ...) and then produces the PAINT event(s),
+    ///       whose payload is paint_event_t; a bare PAINT event never means "a frame is due".
+    class HWSHQTB_EXPORT update_request_event_t: public event_t {
+    public:
+        /// @brief Construct the repaint request.
+        /// @note noexcept.
+        update_request_event_t() noexcept;
+
+        /// @brief Destructor.
+        ~update_request_event_t() override;
+
+        /// @brief Clone.
+        /// @return A newly allocated copy of the request.
+        update_request_event_t* clone() const override;
     };
 
     /// @brief Timer event (QTimerEvent equivalent).
@@ -232,13 +282,27 @@ namespace hwshqtb::metaobject {
     };
 
     /// @brief Child-object event (QChildEvent equivalent).
+    ///
+    /// One event class and ONE type code (CHILD_EVENT): WHAT happened is the event's internal state,
+    /// not a second code. The state says whether the named child was ADDED to its parent or REMOVED
+    /// from it.
     class HWSHQTB_EXPORT child_event_t: public event_t {
     public:
-        /// @brief Construct with an event type and a child object.
-        /// @param type The event type (ChildAdded / ChildPolished / ChildRemoved).
+        /// @brief What happened to the child.
+        /// @note Only the transitions this library reports exist: a child is added or removed. A polish
+        ///       notification is not produced by anything here, so there is no state for it.
+        enum struct child_state_enum : std::uint8_t {
+            /// @brief The child was added to its parent.
+            ADDED,
+            /// @brief The child was removed from its parent.
+            REMOVED,
+        };
+
+        /// @brief Construct with a child state and the child object.
+        /// @param state What happened to the child.
         /// @param child The child object; may be nullptr.
         /// @note noexcept.
-        child_event_t(event_type_enum type, object_t* child) noexcept;
+        child_event_t(child_state_enum state, object_t* child) noexcept;
 
         /// @brief Destructor.
         ~child_event_t() override;
@@ -249,9 +313,9 @@ namespace hwshqtb::metaobject {
 
         /// @brief Refuse merging: a child notification is a FACT, not a state.
         /// @param newer Ignored.
-        /// @return false. Two child events of the same type name DIFFERENT children, so folding the
-        ///         later into the earlier one does not update a state — it deletes the observation
-        ///         that the second child appeared (or vanished), and that child's pointer with it.
+        /// @return false. Two child events name DIFFERENT children, so folding the later into the
+        ///         earlier one does not update a state — it deletes the observation that the second
+        ///         child appeared (or vanished), and that child's pointer with it.
         bool merge_with(const event_t& newer) override;
 
         /// @brief Get the child object.
@@ -259,23 +323,17 @@ namespace hwshqtb::metaobject {
         /// @note noexcept.
         object_t* child() const noexcept;
 
-        /// @brief Whether this is a child-added event.
+        /// @brief What happened to the child.
+        /// @return The state given at construction.
         /// @note noexcept.
-        bool added() const noexcept;
-
-        /// @brief Whether this is a child-polished event.
-        /// @note noexcept.
-        bool polished() const noexcept;
-
-        /// @brief Whether this is a child-removed event.
-        /// @note noexcept.
-        bool removed() const noexcept;
+        child_state_enum state() const noexcept;
 
     protected:
         child_event_t(const child_event_t&) = default;
 
     private:
         object_t* _child = nullptr;
+        child_state_enum _state = child_state_enum::ADDED;
     };
 
     /// @brief A dynamic property changed (QDynamicPropertyChangeEvent equivalent).
@@ -353,7 +411,7 @@ namespace hwshqtb::metaobject {
         deferred_delete_event_t(const deferred_delete_event_t&) = default;
 
     private:
-        friend class event_dispatcher;
+        friend class event_dispatcher_t;
 
         /// @brief The thread that posted the event (captured at construction, i.e. on the poster).
         std::thread::id _posting_thread = std::this_thread::get_id();

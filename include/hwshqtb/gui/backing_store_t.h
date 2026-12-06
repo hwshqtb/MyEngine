@@ -120,8 +120,8 @@ namespace hwshqtb::gui {
         bool scroll(::hwshqtb::gui::rect_t rect, int dx, int dy);
 
     private:
-        struct impl;
-        std::unique_ptr<impl> _impl;
+        struct impl_t;
+        std::unique_ptr<impl_t> _impl;
     };
 }
 

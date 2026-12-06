@@ -10,7 +10,7 @@
 #include "hwshqtb/gui/color_t.h"
 #include "hwshqtb/gui/export.h"
 #include "hwshqtb/gui/geometry.h"
-#include "hwshqtb/gui/paint_device_t.h"
+#include "hwshqtb/gui/device_t.h"
 #include "hwshqtb/gui/paint_engine_t.h"
 
 namespace hwshqtb::gui {
@@ -24,7 +24,7 @@ namespace hwshqtb::gui {
     ///
     /// @par Platform stays private
     /// The pixels, the renderer and the engine live in an out-of-line `impl`, so no platform type or
-    /// header appears in this header. The device is a paint_device_t like any window: an image is not
+    /// header appears in this header. The device is a device_t like any window: an image is not
     /// special to a painter, and a surface type is nobody's business but this device's.
     ///
     /// @par Lifetime
@@ -38,7 +38,7 @@ namespace hwshqtb::gui {
     ///
     /// @par Thread safety
     /// Not thread safe: one image must be used from one thread at a time.
-    class HWSHQTB_GUI_EXPORT image_t final: public paint_device_t {
+    class HWSHQTB_GUI_EXPORT image_t final: public device_t {
     public:
         /// @brief Create an ARGB8888 image of @p width x @p height transparent pixels.
         /// @param width The image width in pixels; must be positive.
@@ -105,8 +105,8 @@ namespace hwshqtb::gui {
         color_t* writable_pixels(int& pitch);
 
     private:
-        struct impl;
-        std::unique_ptr<impl> _impl;
+        struct impl_t;
+        std::unique_ptr<impl_t> _impl;
     };
 
 }

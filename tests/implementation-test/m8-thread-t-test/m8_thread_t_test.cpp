@@ -11,7 +11,7 @@
 
 #include <hwshqtb/metaobject/basic_def.h>
 #include <hwshqtb/metaobject/core_application.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/event_loop_t.h>
 #include <hwshqtb/metaobject/event_t.h>
 #include <hwshqtb/metaobject/macros.h>
@@ -34,7 +34,7 @@ void check(bool ok, const char* what, int line) {
 #define CHECK(cond) check((cond), #cond, __LINE__)
 
 /// Records what run() observed on the worker thread.
-struct probe_thread : thread_t {
+struct probe_thread_t : thread_t {
     OBJECT
 public:
     std::atomic<int> ran{0};
@@ -55,10 +55,10 @@ public:
         code = exec();
     }
 };
-META_OBJECT(probe_thread);
+META_OBJECT(probe_thread_t);
 
 /// Returns from run() at once: exercises the "worker finished, _finished is set" path.
-struct one_shot_thread : thread_t {
+struct one_shot_thread_t : thread_t {
     OBJECT
 public:
     std::atomic<int> runs{0};
@@ -67,7 +67,7 @@ public:
         ++runs;
     }
 };
-META_OBJECT(one_shot_thread);
+META_OBJECT(one_shot_thread_t);
 
 /// T2: a receiver created ON the worker thread, so its affinity (and therefore its posting queue)
 /// is the worker's. custom_event() runs from inside thread_t::exec()'s posted_only round, which is
@@ -98,7 +98,7 @@ public:
         // thread's thread_data_t, so post_event() targets THIS dispatcher (the worker's queue).
         level_receiver_t receiver;
         receiver.observed = &inside;
-        event_dispatcher::instance().post_event(&receiver, new event_t(event_type_enum::USER));
+        event_dispatcher_t::instance().post_event(&receiver, new event_t(event_type_enum::USER));
         code.store(exec());
         after.store(event_loop_t::loop_level());
     }
@@ -210,7 +210,7 @@ public:
         if (outer_level < 0) {
             outer_level = event_loop_t::loop_level();
             // Queue one more event for the inner loop, then enter it: that slot runs at level 2.
-            event_dispatcher::instance().post_event(this, new event_t(event_type_enum::USER));
+            event_dispatcher_t::instance().post_event(this, new event_t(event_type_enum::USER));
             event_loop_t inner;
             inner_loop = &inner;
             inner.exec();
@@ -244,7 +244,7 @@ int main(int argc, char** argv) {
     std::printf("== M8: thread_t ==\n");
 
     // (1) Before start(): not running, and the main thread has no thread_t.
-    auto* t = new probe_thread;
+    auto* t = new probe_thread_t;
     t->set_parent(root);
     CHECK(!t->is_running());
     CHECK(thread_t::current_thread() == nullptr);
@@ -283,10 +283,10 @@ int main(int argc, char** argv) {
     // (5) A finished thread can be waited on again without hanging.
     CHECK(t->wait(0) == true);
 
-    // (6) Regression: start() immediately followed by destruction used to leave a joinable
-    //     std::thread behind — wait() saw _running == false before the worker ran, returned without
-    //     joining, and std::thread::~thread called std::terminate. Reaching the next statement is
-    //     the assertion: the process survived all 200 cycles.
+    // (6) Regression: start() immediately followed by destruction must not leave a joinable
+    //     std::thread behind — a wait() that sees _running == false before the worker ran but returns
+    //     without joining, and std::thread::~thread then calling std::terminate. Reaching the next
+    //     statement is the assertion: the process survived all 200 cycles.
     for (int i = 0; i < 200; ++i) {
         thread_t rapid;
         rapid.start();
@@ -303,7 +303,7 @@ int main(int argc, char** argv) {
 
     // (8) A normal one-shot cycle: start() -> wait(-1) returns true via _finished -> destructor.
     {
-        one_shot_thread once;
+        one_shot_thread_t once;
         once.start();
         CHECK(once.wait(-1) == true);
         CHECK(!once.is_running());
@@ -320,7 +320,7 @@ int main(int argc, char** argv) {
     // (10) Restart after the worker finished: the second start() reaps the old thread and runs again,
     //      even when the first cycle was never wait()ed on.
     {
-        one_shot_thread again;
+        one_shot_thread_t again;
         again.start();
         for (int i = 0; i < 20000000 && again.runs.load() == 0; ++i) {
             std::this_thread::yield();
@@ -373,7 +373,7 @@ int main(int argc, char** argv) {
                 const long long posted_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                 clock::now().time_since_epoch())
                                                 .count();
-                event_dispatcher::instance().post_event(receiver, new event_t(event_type_enum::USER));
+                event_dispatcher_t::instance().post_event(receiver, new event_t(event_type_enum::USER));
                 const auto deadline = clock::now() + std::chrono::seconds(2);
                 while (worker.handled.load(std::memory_order_acquire) < target_count
                        && clock::now() < deadline) {
@@ -421,7 +421,7 @@ int main(int argc, char** argv) {
             const int before_concurrent = worker.handled.load(std::memory_order_acquire);
             auto poster = [&] {
                 for (int i = 0; i < per_poster; ++i) {
-                    event_dispatcher::instance().post_event(receiver, new event_t(event_type_enum::USER));
+                    event_dispatcher_t::instance().post_event(receiver, new event_t(event_type_enum::USER));
                 }
             };
             std::thread first(poster);

@@ -11,7 +11,7 @@
 #include "hwshqtb/ui/layout_t.h"
 
 namespace hwshqtb::ui {
-    class item_t;
+    class item2d_t;
     class widget_t;
 
     /// @brief A grid layout: every added item occupies one cell, optionally spanning rows/columns
@@ -42,12 +42,12 @@ namespace hwshqtb::ui {
     /// it to a cell.
     ///
     /// @par Alignment
-    /// item_t::alignment() places the item inside its cell when the cell is larger than the item, on
+    /// item2d_t::alignment() places the item inside its cell when the cell is larger than the item, on
     /// both axes independently: a shared line (or a union of several lines) can be bigger than the
     /// item's maximum, and a fixed item is smaller than its cell almost by construction. An axis
     /// without a bit keeps the cell origin, and a cell no larger than the item (an overfull axis, a
-    /// fixed size above the union) ignores the bits. alignment_flag::NONE is the default, so an
-    /// unaligned grid lays out exactly as before.
+    /// fixed size above the union) ignores the bits. alignment_flag::NONE is the default: an
+    /// unaligned grid fills each cell.
     ///
     /// @par Lifetime
     /// Entries hold an object_pointer_t, so destroying an added item simply removes its cell on the
@@ -65,7 +65,7 @@ namespace hwshqtb::ui {
         /// @param column_span How many columns the item covers; values below 1 are treated as 1.
         /// @note Adding the same item twice maps it to two cells (the later entry wins on apply,
         ///       because it is positioned last); callers normally add an item once.
-        void add(item_t* item, int row, int column, int row_span = 1, int column_span = 1);
+        void add(item2d_t* item, int row, int column, int row_span = 1, int column_span = 1);
 
         /// @brief Forget every entry (the items themselves are untouched).
         void clear();

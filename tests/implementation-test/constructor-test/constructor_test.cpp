@@ -15,7 +15,7 @@
 //
 // What this test pins down:
 //  1. constructor_count() counts the reflected constructors (default + (int,int) + copy + move) and
-//     nothing else, and method_count() no longer counts them;
+//     nothing else, and method_count() does not count them;
 //  2. index_of_constructor / constructor(i) agree on the signature and on the entry;
 //  3. new_instance(args) builds a real object from the passed values, and
 //     new_instance(args, any_t&) writes the new instance's pointer through the caller's out alias;

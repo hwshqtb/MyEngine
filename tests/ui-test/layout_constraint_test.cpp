@@ -86,7 +86,7 @@ using namespace layout_constraint_test;
 int main() {
     std::printf("== layouts: effective minimum floor, maximum cap, per-axis bounds ==\n");
 
-    // ---- (1) regression: no hard constraint => the placement is the old one, pixel for pixel ----
+    // ---- (1) regression: no hard constraint => the unconstrained placement, pixel for pixel ----
     {
         // hbox hints 40/60/80 with spacing 5 in 300x100: the existing layout_test shape.
         widget_t parent;

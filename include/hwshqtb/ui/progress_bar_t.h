@@ -22,7 +22,8 @@ namespace hwshqtb::ui {
     ///
     /// @par Not interactive
     /// A progress bar is passive: it is not focusable (its focus policy stays no_focus), it consumes
-    /// no interaction (it has no interact() override) and it declares no User property.
+    /// no interaction (it overrides neither device_event() nor input_event()) and it declares no USER
+    /// property.
     ///
     /// @par The value model
     /// minimum, maximum and value are persistent state, and every one of them has a setter:

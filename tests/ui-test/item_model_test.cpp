@@ -185,7 +185,7 @@ int text_pixels_of_row(list_view_t& view, int row) {
     painter_t painter{ image };
     painter.begin();
     painter.clear(color_t::white_color());
-    view.render(painter);
+    paint_tree(view, painter, region_t{ painter.clip_rect() });
     painter.end();
     const int top = row * view.row_height() - view.scroll_offset().y();
     int count = 0;

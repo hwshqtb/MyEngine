@@ -7,9 +7,8 @@
 /// @par Why header-only
 /// The decoder is pure integer arithmetic and must be usable in constant expressions (its rounding,
 /// saturation and invalid-byte rules are pinned with static_assert in the tests), so its definitions
-/// live here — the same exception to "declarations in headers" as geometry.h and window_coordinate.h.
-/// It is the ONE decoder: the text layout, the metrics and the line edit all call these functions
-/// instead of each keeping its own byte table.
+/// live here. It is the ONE decoder: the text layout, the metrics and the line edit all call these
+/// functions instead of each keeping its own byte table.
 
 #include <cstddef>
 #include <string_view>

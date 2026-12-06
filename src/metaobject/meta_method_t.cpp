@@ -471,7 +471,7 @@ namespace hwshqtb::metaobject {
                 std::shared_ptr<detail::event_sync_t> sync;
                 if (blocking) {
                     // The waiter's half of the completion handshake; the dispatcher calls
-                    // notify_done() after it placed the call (event_dispatcher::dispatch_one).
+                    // notify_done() after it placed the call (event_dispatcher_t::dispatch_one).
                     sync = std::make_shared<detail::event_sync_t>();
                 }
                 // The event owns the argument copies and carries the slot handle plus the caller's

@@ -16,7 +16,7 @@
 #include "hwshqtb/metaobject/flag_t.h"
 
 namespace hwshqtb::gui {
-    class paint_device_t;
+    class device_t;
 
     /// @brief One optional capability of a paint engine (a PaintEngineFeature subset).
     ///
@@ -76,12 +76,21 @@ namespace hwshqtb::gui {
     class engine_state_t {
     public:
         /// @brief The bits carried by dirty_flags().
-        enum : std::uint32_t {
-            dirty_color = 1u << 0,     ///< color() changed (or was never applied).
-            dirty_clip = 1u << 1,      ///< clip() / clip_enabled() changed.
-            dirty_transform = 1u << 2, ///< transform() changed.
-            dirty_translate = 1u << 3, ///< translate() changed.
+        enum struct dirty_flag : std::uint32_t {
+            /// @brief No field is dirty.
+            NONE = 0,
+            /// @brief color() changed (or was never applied).
+            COLOR = 1u << 0,
+            /// @brief clip() / clip_enabled() changed.
+            CLIP = 1u << 1,
+            /// @brief transform() changed.
+            TRANSFORM = 1u << 2,
+            /// @brief translate() changed.
+            TRANSLATE = 1u << 3,
         };
+
+        /// @brief A bit set of dirty_flag values.
+        using dirty_t = ::hwshqtb::metaobject::flag_t<dirty_flag>;
 
         /// @brief Construct the default snapshot: opaque black, no clip, identity transform,
         ///        no translation.
@@ -90,14 +99,14 @@ namespace hwshqtb::gui {
         constexpr engine_state_t() noexcept = default;
 
         /// @brief The fields that changed since the last update.
-        /// @return A bitwise OR of the dirty_* enumerators.
-        constexpr std::uint32_t dirty_flags() const noexcept {
+        /// @return The dirty flags of the snapshot.
+        constexpr dirty_t dirty_flags() const noexcept {
             return _dirty;
         }
 
-        /// @brief Whether any field is dirty (dirty_flags() != 0).
+        /// @brief Whether any field is dirty (dirty_flags() != dirty_flag::NONE).
         constexpr bool is_dirty() const noexcept {
-            return _dirty != 0;
+            return _dirty != dirty_flag::NONE;
         }
 
         /// @brief The current drawing colour.
@@ -149,7 +158,7 @@ namespace hwshqtb::gui {
         /// @brief Set the drawing colour and mark it dirty.
         constexpr void set_color(color_t color) noexcept {
             _color = color;
-            _dirty |= dirty_color;
+            _dirty |= dirty_flag::COLOR;
         }
 
         /// @brief Set the clip rectangle and enable clipping; marks the clip dirty.
@@ -160,7 +169,7 @@ namespace hwshqtb::gui {
             _clip = clip;
             _clip_enabled = true;
             _clip_region = {};
-            _dirty |= dirty_clip;
+            _dirty |= dirty_flag::CLIP;
         }
 
         /// @brief Set a REGION clip and its bounding rectangle; marks the clip dirty.
@@ -175,20 +184,20 @@ namespace hwshqtb::gui {
             _clip = bounds;
             _clip_enabled = true;
             _clip_region = region;
-            _dirty |= dirty_clip;
+            _dirty |= dirty_flag::CLIP;
         }
 
         /// @brief Disable clipping; marks the clip dirty.
         constexpr void clear_clip() noexcept {
             _clip_enabled = false;
             _clip_region = {};
-            _dirty |= dirty_clip;
+            _dirty |= dirty_flag::CLIP;
         }
 
         /// @brief Set the transform and mark it dirty.
         constexpr void set_transform(transform_t transform) noexcept {
             _transform = transform;
-            _dirty |= dirty_transform;
+            _dirty |= dirty_flag::TRANSFORM;
         }
 
         /// @brief Set the translation and mark it dirty.
@@ -196,12 +205,12 @@ namespace hwshqtb::gui {
         ///        repeated value is harmless, it only costs one redundant update_state()).
         constexpr void set_translate(point_t translate) noexcept {
             _translate = translate;
-            _dirty |= dirty_translate;
+            _dirty |= dirty_flag::TRANSLATE;
         }
 
         /// @brief Forget the dirty flags (the engine has applied the snapshot).
         constexpr void clear_dirty() noexcept {
-            _dirty = 0;
+            _dirty = dirty_flag::NONE;
         }
 
     private:
@@ -213,7 +222,7 @@ namespace hwshqtb::gui {
         /// @note A span, not a container: the painter owns the storage and this snapshot only points
         ///       at it for the duration of one update_state() call.
         std::span<const rect_t> _clip_region{};
-        std::uint32_t _dirty = dirty_color | dirty_clip | dirty_transform;
+        dirty_t _dirty = dirty_t{ dirty_flag::COLOR } | dirty_flag::CLIP | dirty_flag::TRANSFORM;
         bool _clip_enabled = false;
     };
 
@@ -312,7 +321,7 @@ namespace hwshqtb::gui {
         /// @param device The target; it must outlive the pass.
         /// @return true when the backend is ready to draw, false otherwise (in which case the
         ///         painter stays inactive and ignores drawing).
-        virtual bool begin(paint_device_t& device) = 0;
+        virtual bool begin(device_t& device) = 0;
 
         /// @brief Finish the paint pass and flush the backend's queued work.
         /// @return true on success; ending a pass that was not begun returns true as well (no-op).

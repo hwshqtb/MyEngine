@@ -10,12 +10,12 @@
 #include "hwshqtb/gui/window_t.h"
 
 namespace hwshqtb::gui::detail {
-    class offscreen_platform_window;
+    class offscreen_platform_window_t;
 
     /// @brief The one-shot construction hand-off between the two constructors of offscreen_window_t.
     /// @note A delegating constructor cannot read the raw pointer back out of the unique_ptr the base
     ///       class has adopted, so the pair travels through this small value instead.
-    struct offscreen_window_seed;
+    struct offscreen_window_seed_t;
 }
 
 namespace hwshqtb::gui {
@@ -71,12 +71,12 @@ namespace hwshqtb::gui {
         /// @brief Adopt the platform half built by the public constructor.
         /// @param seed The owned platform (handed to window_t) and the raw pointer the pixel query
         ///        keeps.
-        explicit offscreen_window_t(detail::offscreen_window_seed seed);
+        explicit offscreen_window_t(detail::offscreen_window_seed_t seed);
 
         /// @brief The platform half this window owns, borrowed for the pixel query.
         /// @note window_t owns it (std::unique_ptr<platform_window_t>); this pointer neither owns nor
         ///       outlives it, and is only read while the object is alive.
-        detail::offscreen_platform_window* _platform = nullptr;
+        detail::offscreen_platform_window_t* _platform = nullptr;
     };
 }
 

@@ -29,14 +29,15 @@ namespace hwshqtb::ui {
             content_height = 0;
         }
 
-        // Only item children take part; item_at_index() already skips plain object_t children. The
-        // size policy, the stretch and the hints are item-level, so the layout never needs to know
-        // whether a child is a widget or another kind of item.
-        std::vector<item_t*> children;
+        // Only 2D item children take part; item_at_index() already skips plain object_t children. The
+        // size policy, the stretch, the hints and the alignment are 2D state, so the layout reads and
+        // writes them on the 2D layer.
+        std::vector<item2d_t*> children;
         children.reserve(parent.item_count());
         for (std::size_t index = 0; index < parent.item_count(); ++index) {
-            if (item_t* const child = parent.item_at_index(index)) {
-                children.push_back(child);
+            item_t* const item = parent.item_at_index(index);
+            if (item->is_item2d()) {
+                children.push_back(static_cast<item2d_t*>(item));
             }
         }
         const std::size_t count = children.size();
@@ -59,7 +60,7 @@ namespace hwshqtb::ui {
         std::vector<int> weights(count, 0);
         std::vector<int> sizes(count, 0);
         for (std::size_t i = 0; i < count; ++i) {
-            const item_t& child = *children[i];
+            const item2d_t& child = *children[i];
             const bool fixed = child.has_fixed_size();
             // The layout asks the effective triple, never size_hint(): the hard constraint wins over
             // the child's opinion, which is clamped into [minimum_size, maximum_size].
@@ -69,9 +70,8 @@ namespace hwshqtb::ui {
             const int minimum_main = detail::clamped_extent(
                 horizontal ? minimum.width() : minimum.height(), 0);
             minimums[i] = minimum_main;
-            // The hard bounds are already ordered by item_t; the max() keeps a hand-built span safe.
-            maximums[i] = detail::clamped_extent(horizontal ? maximum.width() : maximum.height(),
-                                                 minimum_main);
+            // item_t keeps minimum <= maximum on every axis, so the maximum is already ordered.
+            maximums[i] = horizontal ? maximum.width() : maximum.height();
             const int hint_main = horizontal ? hint.width() : hint.height();
             hints[i] = detail::clamped_extent(hint_main, minimum_main);
             if (hints[i] > maximums[i]) {
@@ -110,7 +110,7 @@ namespace hwshqtb::ui {
 
         int cursor = horizontal ? content_left : content_top;
         for (std::size_t i = 0; i < count; ++i) {
-            item_t& child = *children[i];
+            item2d_t& child = *children[i];
             const alignment_t alignment = child.alignment();
             // Cross axis: a fixed child keeps its fixed cross extent; every other child fills the
             // whole content area, capped by its effective maximum on that axis (the cross axis is not
@@ -166,10 +166,11 @@ namespace hwshqtb::ui {
         std::size_t count = 0;
         if (_parent != nullptr) {
             for (std::size_t index = 0; index < _parent->item_count(); ++index) {
-                item_t* const child = _parent->item_at_index(index);
-                if (child == nullptr) {
+                item_t* const item = _parent->item_at_index(index);
+                if (!item->is_item2d()) {
                     continue;
                 }
+                const item2d_t* const child = static_cast<const item2d_t*>(item);
                 // The layout asks the effective triple, never the bare opinion: a child's hard
                 // constraint has to reach the container's own extent.
                 const ::hwshqtb::gui::extent_t extent =

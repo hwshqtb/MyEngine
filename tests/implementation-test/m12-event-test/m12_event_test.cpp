@@ -13,7 +13,7 @@
 
 #include <hwshqtb/metaobject/basic_def.h>
 #include <hwshqtb/metaobject/core_application.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/event_loop_t.h>
 #include <hwshqtb/metaobject/event_t.h>
 #include <hwshqtb/metaobject/macros.h>
@@ -159,7 +159,7 @@ public:
 /// layer supplies in production: one SDL_Init(SDL_INIT_EVENTS) at start, one SDL_PollEvent per round,
 /// SDL_WaitEventTimeout when a round would otherwise idle, the installed native filters for every
 /// message, and the dispatcher's quit flag for a quit-type message.
-class sdl_test_dispatcher_t final : public event_dispatcher {
+class sdl_test_dispatcher_t final : public event_dispatcher_t {
 public:
     ~sdl_test_dispatcher_t() override = default;
 
@@ -244,7 +244,7 @@ public:
             clear_inner();
             // The nested loop must have LEFT the request pending: the outer loop still has to see
             // it and exit through it.
-            quit_after_nested = event_dispatcher::instance().quit_requested();
+            quit_after_nested = event_dispatcher_t::instance().quit_requested();
             if (!quit_after_nested && outer != nullptr) {
                 outer->exit(99);   // fail-safe: do not hang the suite on a reverted fix
             }
@@ -311,7 +311,7 @@ public:
         if (phase == 0) {
             phase = 1;
             // One queued event for the inner loop: its slot is the level-2 delete_later() site.
-            event_dispatcher::instance().post_event(this, new event_t(event_type_enum::USER));
+            event_dispatcher_t::instance().post_event(this, new event_t(event_type_enum::USER));
             event_loop_t inner;
             inner_loop = &inner;
             inner.exec();
@@ -320,11 +320,11 @@ public:
             CHECK(event_loop_t::loop_level() == 1);
             // (a) Same-thread rule: level 1 < recorded 2, so the event must NOT be dispatched.
             //     If the rule were deleted entirely, this call would destroy the victim here.
-            event_dispatcher::instance().send_posted_events();
+            event_dispatcher_t::instance().send_posted_events();
             CHECK(!destroyed->load(std::memory_order_acquire));
 
             // (b) A loop at the recorded level dispatches it (2 < 2 is false).
-            event_dispatcher::instance().post_event(this, new event_t(event_type_enum::USER));
+            event_dispatcher_t::instance().post_event(this, new event_t(event_type_enum::USER));
             phase = 2;
             event_loop_t inner_again;
             inner_loop = &inner_again;
@@ -413,9 +413,9 @@ public:
 };
 META_OBJECT(nested_exit_probe_t);
 
-/// L12: outer core_application::exec() -> slot -> BARE event_loop_t::exec() -> slot ->
-/// core_application::quit(). The quit must be broadcast to BOTH loops; the old single-target quit
-/// reached only the application loop and left the bare inner loop running.
+/// Outer core_application::exec() -> slot -> BARE event_loop_t::exec() -> slot ->
+/// core_application::quit(). The quit must be broadcast to BOTH loops: a single-target quit reaches
+/// only the application loop and leaves the bare inner loop running.
 struct nested_bare_quit_probe_t : object_t {
     OBJECT
 public:
@@ -483,7 +483,7 @@ public:
 };
 META_OBJECT(single_exit_probe_t);
 
-/// L12 follow-up: signals from INSIDE the application loop that the loop is registered. A worker
+/// Signals from INSIDE the application loop that the loop is registered. A worker
 /// waits for this slot before calling quit()/exit(), so the request is made while the application
 /// thread's active-loop stack is non-empty (the property under test).
 struct loop_entered_probe_t : object_t {
@@ -516,7 +516,7 @@ public:
 };
 META_OBJECT(loop_entered_probe_t);
 
-/// L12 follow-up (13)/(14): run the application loop on THIS thread, have a worker thread call
+/// Run the application loop on THIS thread, have a worker thread call
 /// quit() (or exit(code)) once the loop is registered, and return what exec() returned.
 ///
 /// The worker waits for the probe's slot, which runs inside the loop, so the application thread's
@@ -577,7 +577,7 @@ int run_cross_thread_request(core_application* root, int code, bool quit, bool& 
     return rc;
 }
 
-/// L12 follow-up (15): a receiver created ON the worker thread, so its posting queue is the worker's.
+/// A receiver created ON the worker thread, so its posting queue is the worker's.
 /// The first delivery publishes "the worker's loop is running"; the second calls
 /// core_application::exit() from INSIDE that loop, i.e. from a thread that is not the application
 /// thread and has a running loop of its own.
@@ -602,7 +602,7 @@ public:
     }
 };
 
-/// L12 follow-up (15): runs a posted_only loop on this worker thread and publishes its exit code.
+/// Runs a posted_only loop on this worker thread and publishes its exit code.
 struct worker_loop_thread_t : thread_t {
     OBJECT
 public:
@@ -616,8 +616,8 @@ public:
         worker_loop_receiver_t receiver;
         receiver.entered = &entered;
         receiver.self_exit_requested = &self_exit_requested;
-        event_dispatcher::instance().post_event(&receiver, new event_t(event_type_enum::USER));
-        event_dispatcher::instance().post_event(&receiver, new event_t(event_type_enum::USER));
+        event_dispatcher_t::instance().post_event(&receiver, new event_t(event_type_enum::USER));
+        event_dispatcher_t::instance().post_event(&receiver, new event_t(event_type_enum::USER));
         code.store(exec(), std::memory_order_release);
     }
 };
@@ -644,7 +644,7 @@ int main(int argc, char** argv) {
 
     // (3) With compression ON, three events of the same type and receiver collapse into one,
     //     carrying the newest value.
-    auto& dispatcher = event_dispatcher::instance();
+    auto& dispatcher = event_dispatcher_t::instance();
     dispatcher.set_event_compression(true);
     CHECK(dispatcher.event_compression());
     auto* receiver = new counter_t;
@@ -652,7 +652,7 @@ int main(int argc, char** argv) {
     core_application::post_event(receiver, new counted_event_t(1));
     core_application::post_event(receiver, new counted_event_t(2));
     core_application::post_event(receiver, new counted_event_t(3));
-    event_dispatcher::instance().send_posted_events();
+    event_dispatcher_t::instance().send_posted_events();
     CHECK(receiver->received == 1);
     CHECK(receiver->last_value == 3);
 
@@ -661,7 +661,7 @@ int main(int argc, char** argv) {
     other->set_parent(root);
     core_application::post_event(receiver, new counted_event_t(10));
     core_application::post_event(other, new counted_event_t(20));
-    event_dispatcher::instance().send_posted_events();
+    event_dispatcher_t::instance().send_posted_events();
     CHECK(receiver->received == 2);
     CHECK(receiver->last_value == 10);
     CHECK(other->received == 1);
@@ -670,7 +670,7 @@ int main(int argc, char** argv) {
     // (5) An event that declines the merge is never merged.
     core_application::post_event(receiver, new plain_event_t(100));
     core_application::post_event(receiver, new plain_event_t(200));
-    event_dispatcher::instance().send_posted_events();
+    event_dispatcher_t::instance().send_posted_events();
     CHECK(receiver->received == 4);
     CHECK(receiver->last_value == 200);
 
@@ -694,7 +694,7 @@ int main(int argc, char** argv) {
 
     // (7) A replaced dispatcher takes over process_events. The four platform hooks are pure virtual,
     //     so the replacement has to state its platform side explicitly.
-    struct stub_dispatcher_t : event_dispatcher {
+    struct stub_dispatcher_t : event_dispatcher_t {
     public:
         int rounds = 0;
         bool process_events(process_events_type_t) override {
@@ -709,13 +709,13 @@ int main(int argc, char** argv) {
         void wait_native(std::chrono::milliseconds) override { }
     };
     stub_dispatcher_t stub;
-    event_dispatcher::set_instance(&stub);
-    CHECK(event_dispatcher::replacement() == &stub);
-    event_dispatcher::instance().process_events();
-    event_dispatcher::instance().process_events();
+    event_dispatcher_t::set_instance(&stub);
+    CHECK(event_dispatcher_t::replacement() == &stub);
+    event_dispatcher_t::instance().process_events();
+    event_dispatcher_t::instance().process_events();
     CHECK(stub.rounds == 2);
-    event_dispatcher::set_instance(nullptr);
-    CHECK(event_dispatcher::replacement() == nullptr);
+    event_dispatcher_t::set_instance(nullptr);
+    CHECK(event_dispatcher_t::replacement() == nullptr);
 
     // (8) A DeferredDelete recorded at a deeper loop level must NOT run at level 0: the dispatcher
     //     requeues it instead of deleting the receiver (and must not leak it either).
@@ -735,16 +735,16 @@ int main(int argc, char** argv) {
     deep->set_parent(root);
     deep->flag = &destroyed_deep;
     core_application::post_event(deep, new deferred_delete_event_t(1, 0));
-    event_dispatcher::instance().send_posted_events();
+    event_dispatcher_t::instance().send_posted_events();
     CHECK(!destroyed_deep);              // level 0 < recorded level 1 -> deferred
 
-    // (9) At level 0 an ordinary delete_later() still runs immediately, as before M12.
+    // (9) At level 0 an ordinary delete_later() runs immediately.
     bool destroyed_now = false;
     auto* now = new victim_t;
     now->set_parent(root);
     now->flag = &destroyed_now;
     now->delete_later();
-    event_dispatcher::instance().send_posted_events();
+    event_dispatcher_t::instance().send_posted_events();
     CHECK(destroyed_now);
 
     // (9b) L1 control: the same-thread half of the loop-level rule must still apply. delete_later()
@@ -773,9 +773,9 @@ int main(int argc, char** argv) {
     //      message source is installed here, exactly the way the GUI layer installs one.
     sdl_test_dispatcher_t platform_dispatcher;
     platform_dispatcher.start_platform();
-    event_dispatcher::set_instance(&platform_dispatcher);
-    auto& native_dispatcher = event_dispatcher::instance();
-    CHECK(event_dispatcher::replacement() == &platform_dispatcher);
+    event_dispatcher_t::set_instance(&platform_dispatcher);
+    auto& native_dispatcher = event_dispatcher_t::instance();
+    CHECK(event_dispatcher_t::replacement() == &platform_dispatcher);
 
     counting_filter_t filter;
     native_dispatcher.clear_quit_request();
@@ -853,22 +853,22 @@ int main(int argc, char** argv) {
         CHECK(nested->nested_runs == 1);
         CHECK(nested->nested_code == 0);     // the nested loop itself observed the pending quit
         CHECK(nested->quit_after_nested);    // and left it pending for the outer loop
-        CHECK(event_dispatcher::instance().quit_requested());
-        event_dispatcher::instance().clear_quit_request();
+        CHECK(event_dispatcher_t::instance().quit_requested());
+        event_dispatcher_t::instance().clear_quit_request();
     }
 
-    // (12) L2/L12: each core_application::exec() owns its loop, quit()/exit() broadcast to every
+    // (12) Each core_application::exec() owns its loop, quit()/exit() broadcast to every
     //      loop of the calling thread, and about_to_quit belongs to the outermost exec() only.
     {
         // (12a) A nested exec() must not wipe an exit request the outer loop already has pending.
         //       The nested loop leaves through a system quit (it never calls exit()), so the outer
         //       loop can only return 9 - the code requested before the nested exec() - if that
-        //       request survived it. Old code: prepare_exec() of the shared loop cleared it and both
-        //       loops returned 0.
+        //       request survived it. A shared loop that cleared the request on prepare_exec() would
+        //       return 0 from both loops.
         SDL_Event stale{};
         while (SDL_PollEvent(&stale)) {
         }
-        event_dispatcher::instance().clear_quit_request();
+        event_dispatcher_t::instance().clear_quit_request();
 
         auto* pending_probe = new outer_pending_probe_t;
         pending_probe->set_parent(root);
@@ -880,10 +880,10 @@ int main(int argc, char** argv) {
         CHECK(pending_probe->inner_code == 0);        // the inner loop left through the SDL quit
         CHECK(pending_rc == 9);                       // the outer request survived the nested exec()
         CHECK(probe->fired - about_before_pending == 1);
-        event_dispatcher::instance().clear_quit_request();
+        event_dispatcher_t::instance().clear_quit_request();
 
         // (12b) A request issued INSIDE the nested loop is broadcast: the inner returns 7 AND stops
-        //       the outer loop; about_to_quit still fires once for the pair (old code: twice).
+        //       the outer loop; about_to_quit fires once for the pair.
         auto* nested_exit = new nested_exit_probe_t;
         nested_exit->set_parent(root);
         const int about_before_exit = probe->fired;
@@ -894,9 +894,9 @@ int main(int argc, char** argv) {
         CHECK(nested_rc == 7);
         CHECK(probe->fired - about_before_exit == 1);
 
-        // (12c) L12: a quit() issued inside a nested BARE loop stops both loops. The watchdog is a
-        //       fail-safe for the old single-target behaviour (where the bare loop never sees the
-        //       request and would spin forever): it reports the hang as inner_code 99, a failure.
+        // (12c) A quit() issued inside a nested BARE loop stops both loops. The watchdog is a
+        //       fail-safe: a quit that is not broadcast leaves the bare loop spinning forever, and
+        //       the watchdog reports the hang as inner_code 99, a failure.
         auto* nested_bare = new nested_bare_quit_probe_t;
         nested_bare->set_parent(root);
         const int about_before_bare = probe->fired;
@@ -923,15 +923,15 @@ int main(int argc, char** argv) {
         CHECK(probe->fired - about_before_single == 1);
     }
 
-    // (13) L12 follow-up: core_application REMEMBERS the thread that constructed it, so a worker's
-    //      quit() reaches the application thread's loop. With the calling-thread target introduced by
-    //      L2/L12, the worker walks its own empty stack: the request is a no-op and the watchdog has
-    //      to break the loop (the from-any-thread capability this restores).
+    // (13) core_application REMEMBERS the thread that constructed it, so a worker's
+    //      quit() reaches the application thread's loop. A calling-thread target would make the
+    //      worker walk its own empty stack: the request would be a no-op and the watchdog would have
+    //      to break the loop.
     {
         SDL_Event stale{};
         while (SDL_PollEvent(&stale)) {
         }
-        event_dispatcher::instance().clear_quit_request();
+        event_dispatcher_t::instance().clear_quit_request();
 
         const int about_before = probe->fired;
         bool requested = false;
@@ -945,12 +945,12 @@ int main(int argc, char** argv) {
         CHECK(event_loop_t::loop_level() == 0);   // the application thread's loop unregistered
     }
 
-    // (14) L12 follow-up: the cross-thread exit(rc) delivers its code to the application loop.
+    // (14) The cross-thread exit(rc) delivers its code to the application loop.
     {
         SDL_Event stale{};
         while (SDL_PollEvent(&stale)) {
         }
-        event_dispatcher::instance().clear_quit_request();
+        event_dispatcher_t::instance().clear_quit_request();
 
         const int about_before = probe->fired;
         bool requested = false;
@@ -964,7 +964,7 @@ int main(int argc, char** argv) {
         CHECK(event_loop_t::loop_level() == 0);
     }
 
-    // (15) L12 follow-up: a worker's OWN loop is not an application loop. core_application::exit()
+    // (15) A worker's OWN loop is not an application loop. core_application::exit()
     //      targets the application thread's stack, so neither the application thread nor the worker
     //      itself can stop a thread_t loop through it; thread_t::exit() is the way to stop one.
     {
@@ -994,11 +994,54 @@ int main(int argc, char** argv) {
         CHECK(worker.code.load(std::memory_order_acquire) == 0);
     }
 
+    // (16) The frame request has its own type code (Qt QEvent::UpdateRequest = 76) and a class of its
+    //      own: it is the "a frame is due" level, NOT the drawing payload (that one is the PAINT code
+    //      with a paint_event_t).
+    {
+        static_assert(static_cast<std::uint16_t>(event_type_enum::UPDATE_REQUEST) == 76);
+        update_request_event_t request;
+        CHECK(request.type() == event_type_enum::UPDATE_REQUEST);
+        CHECK(!request.spontaneous());
+        event_t* const copy = request.clone();
+        CHECK(copy != nullptr && copy->type() == event_type_enum::UPDATE_REQUEST);
+        delete copy;
+    }
+
+    // (17) User event ids live in [USER, MAX_USER]. The first automatic id is USER, an explicit hint
+    //      inside the range is adopted, an out-of-range hint falls back to automatic allocation, and
+    //      after MAX_USER the answer is NONE forever instead of wrapping back into the core ids.
+    {
+        static_assert(static_cast<std::uint16_t>(event_type_enum::USER) == 1000);
+        static_assert(static_cast<std::uint16_t>(event_type_enum::MAX_USER) == 65535);
+
+        CHECK(event_t::register_event_type() == event_type_enum::USER);
+        CHECK(event_t::register_event_type(1001) == static_cast<event_type_enum>(1001));
+        CHECK(event_t::register_event_type() == static_cast<event_type_enum>(1002));
+        // Duplicate hints are not detected: the same explicit id keeps being handed out.
+        CHECK(event_t::register_event_type(static_cast<int>(event_type_enum::USER))
+              == event_type_enum::USER);
+        // Out-of-range hints (below the range, above it, and the -1 default) allocate automatically.
+        CHECK(event_t::register_event_type(999) == static_cast<event_type_enum>(1003));
+        CHECK(event_t::register_event_type(65536) == static_cast<event_type_enum>(1004));
+        CHECK(event_t::register_event_type(-1) == static_cast<event_type_enum>(1005));
+        // A hint just below the top pushes the automatic counter to the top id ...
+        CHECK(event_t::register_event_type(65534) == static_cast<event_type_enum>(65534));
+        CHECK(event_t::register_event_type() == event_type_enum::MAX_USER);
+        // ... after which the range is exhausted: the answer stays NONE, never a core id again.
+        CHECK(event_t::register_event_type() == event_type_enum::NONE);
+        CHECK(event_t::register_event_type() == event_type_enum::NONE);
+        // An explicit in-range hint is still honoured at exhaustion (duplicates are not detected) ...
+        CHECK(event_t::register_event_type(static_cast<int>(event_type_enum::MAX_USER))
+              == event_type_enum::MAX_USER);
+        // ... while an out-of-range hint still allocates and answers NONE.
+        CHECK(event_t::register_event_type(999) == event_type_enum::NONE);
+    }
+
     // Uninstall the platform side again: the built-in software dispatcher takes over, so the
     // platform stop owned by ~core_application stays a no-op.
-    event_dispatcher::set_instance(nullptr);
+    event_dispatcher_t::set_instance(nullptr);
     platform_dispatcher.stop_platform();
-    CHECK(event_dispatcher::replacement() == nullptr);
+    CHECK(event_dispatcher_t::replacement() == nullptr);
 
     std::printf(g_failures == 0 ? "  M12: all checks passed\n" : "  M12: %d check(s) failed\n",
                 g_failures);

@@ -35,13 +35,14 @@
 #include "hwshqtb/gui/geometry.h"
 #include "hwshqtb/gui/input_state_t.h"
 #include "hwshqtb/gui/interaction_t.h"
-#include "hwshqtb/gui/paint_device_t.h"
+#include "hwshqtb/gui/device_t.h"
 #include "hwshqtb/gui/paint_engine_t.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/gui/platform_window_t.h"
 #include "hwshqtb/gui/region_t.h"
 #include "hwshqtb/gui/window_t.h"
-#include "hwshqtb/metaobject/event_dispatcher.h"
+#include "hwshqtb/metaobject/core_application.h"
+#include "hwshqtb/metaobject/event_dispatcher_t.h"
 
 using namespace hwshqtb::gui;
 
@@ -83,7 +84,7 @@ public:
         return flags;
     }
 
-    bool begin(paint_device_t& device) override {
+    bool begin(device_t& device) override {
         ++begins;
         device_size = device.size();
         return begin_ok;
@@ -94,7 +95,7 @@ public:
     }
 
     void update_state(const engine_state_t& state) override {
-        if ((state.dirty_flags() & engine_state_t::dirty_clip) == 0) {
+        if (!(state.dirty_flags() & engine_state_t::dirty_flag::CLIP)) {
             return;
         }
         ++clip_updates;
@@ -330,8 +331,8 @@ protected:
         painter.fill_rect(rect_t{ 0, 0, 2, 2 });
     }
 
-    void interact_event(interact_event_t* event) override {
-        steps.push_back(event->step());
+    void input_step(const interaction_t& step) override {
+        steps.push_back(step);
     }
 
     void focus_out_event(focus_out_event_t*) override {
@@ -344,6 +345,40 @@ protected:
 };
 
 }  // namespace platform_window_test
+
+/// An application that records every event delivered through notify(), so a test can tell an event
+/// that reached the receiver's event() from a handler called directly.
+class recording_application_t final: public ::hwshqtb::metaobject::core_application {
+public:
+    recording_application_t(int& argc, char** argv):
+        core_application(argc, argv) { }
+
+    /// @brief One delivered event.
+    struct delivered_t {
+        /// @brief The receiver it was delivered to.
+        ::hwshqtb::metaobject::object_t* receiver = nullptr;
+        /// @brief The event type it carried.
+        ::hwshqtb::metaobject::event_type_enum type = ::hwshqtb::metaobject::event_type_enum::NONE;
+    };
+
+    bool notify(::hwshqtb::metaobject::object_t* receiver,
+                ::hwshqtb::metaobject::event_t* event) override {
+        if (receiver != nullptr && event != nullptr) {
+            delivered.push_back(delivered_t{ receiver, event->type() });
+        }
+        return core_application::notify(receiver, event);
+    }
+
+    /// @brief Every event dispatched through the application, in dispatch order.
+    std::vector<delivered_t> delivered;
+};
+
+/// The event @p app delivered last, or nullptr when it delivered none.
+/// @note The checks below must stay readable on a FAILING assertion: dereferencing an empty delivery
+///       list would crash the test instead of reporting it.
+const recording_application_t::delivered_t* last_delivery(const recording_application_t& app) {
+    return app.delivered.empty() ? nullptr : &app.delivered.back();
+}
 
 using namespace platform_window_test;
 
@@ -518,14 +553,47 @@ int main() {
     const std::size_t scheduled_before = scheduled_window.painted_frame_count();
     scheduled_fake->defer = true; // the platform's pump is blocked: update() hands the frame over
     scheduled_window.update();
-    (void)hwshqtb::metaobject::event_dispatcher::instance().process_events();
+    (void)hwshqtb::metaobject::event_dispatcher_t::instance().process_events();
     CHECK(scheduled_window.painted_frame_count() == scheduled_before);
     CHECK(!scheduled_window.pending_damage().is_empty());
     scheduled_fake->defer = false; // back to the event-loop-driven schedule
     scheduled_window.update();
-    (void)hwshqtb::metaobject::event_dispatcher::instance().process_events();
+    (void)hwshqtb::metaobject::event_dispatcher_t::instance().process_events();
     CHECK(scheduled_window.painted_frame_count() == scheduled_before + 1);
     CHECK(scheduled_window.pending_damage().is_empty());
+
+    // ---- (10b) update() posts ONE coalescing frame request (QEvent::UpdateRequest) --------------------
+    {
+        int argc = 1;
+        char program[] = "platform_window_test";
+        char* argv[] = { program, nullptr };
+        recording_application_t application{ argc, argv };
+        auto coalesced_platform = std::make_unique<fake_platform_window_t>(extent_t{ 40, 30 }, false);
+        probe_window_t coalesced_window{ std::move(coalesced_platform) };
+        coalesced_window.set_pending_damage(region_t{ rect_t{ 0, 0, 10, 10 } });
+        const std::size_t coalesced_frames = coalesced_window.painted_frame_count();
+        const std::size_t coalesced_before =
+            hwshqtb::metaobject::event_dispatcher_t::instance().compressed_event_count();
+        for (int request = 0; request < 5; ++request) {
+            coalesced_window.update();
+        }
+        // The frame request is a level, not a fact: five update() calls leave ONE pending request, and
+        // the other four are absorbed by the dispatcher (Qt QApplication::compressEvent).
+        CHECK(hwshqtb::metaobject::event_dispatcher_t::instance().pending_event_count() == 1);
+        CHECK(hwshqtb::metaobject::event_dispatcher_t::instance().compressed_event_count()
+              == coalesced_before + 4);
+        CHECK(coalesced_window.painted_frame_count() == coalesced_frames);
+        (void)hwshqtb::metaobject::event_dispatcher_t::instance().process_events();
+        // The dispatched event is the UPDATE_REQUEST level, never a bare PAINT: the paint payload only
+        // exists inside the pass the handler produces.
+        CHECK(application.delivered.size() == 1);
+        const recording_application_t::delivered_t* const delivered = last_delivery(application);
+        CHECK(delivered != nullptr && delivered->receiver == &coalesced_window);
+        CHECK(delivered != nullptr
+              && delivered->type == ::hwshqtb::metaobject::event_type_enum::UPDATE_REQUEST);
+        CHECK(coalesced_window.painted_frame_count() == coalesced_frames + 1);
+        CHECK(coalesced_window.pending_damage().is_empty());
+    }
 
     // ---- (11) ONE input entry: a step in window coordinates maintains the state and reaches the hook --
     window.steps.clear();
@@ -539,7 +607,7 @@ int main() {
     CHECK(has_modifier(modifier_bits(window.input_state().modifiers()), modifier_flag::SHIFT));
     CHECK(window.steps.size() == 1);
     CHECK((window.steps.back().mouse == point_t{ 12, 7 }));
-    CHECK(window.steps.back().mouse_down);
+    CHECK(((window.steps.back().buttons & mouse_button_flag::LEFT) != mouse_button_flag::NONE));
     CHECK(has_modifier(window.steps.back().modifiers, modifier_flag::SHIFT));
 
     // A press of a button the motion reports as held records no new edge, but still reaches the tree.
@@ -547,7 +615,6 @@ int main() {
     press.mouse = point_t{ 20, 30 };
     press.buttons = mouse_button_flag::LEFT;
     press.button = mouse_button_enum::LEFT;
-    press.mouse_down = true;
     press.mouse_pressed = true;
     window.handle_input(press);
     CHECK(!window.input_state().pressed(mouse_button_flag::LEFT));
@@ -564,12 +631,12 @@ int main() {
     CHECK(!window.input_state().down(mouse_button_flag::LEFT));
     CHECK(window.steps.size() == 3);
     CHECK(window.steps.back().mouse_released);
-    CHECK(!window.steps.back().mouse_down);
+    CHECK(((window.steps.back().buttons & mouse_button_flag::LEFT) == mouse_button_flag::NONE));
 
     window.handle_input(press);
     CHECK(window.input_state().pressed(mouse_button_flag::LEFT));
     CHECK(window.steps.size() == 4);
-    CHECK(window.steps.back().mouse_down);
+    CHECK(((window.steps.back().buttons & mouse_button_flag::LEFT) != mouse_button_flag::NONE));
 
     // The input state records every button; the item tree routes the LEFT button only.
     interaction_t right;
@@ -632,6 +699,43 @@ int main() {
     CHECK(window.focus_lost_calls == 1);
     window.handle_pointer_leave();
     CHECK(window.leave_calls == 1);
+
+    // ---- (12b) the lifecycle reports are DISPATCHED through the event system --------------------------
+    // The report entries send their event through event(), which hands it to the matching handler. A
+    // recorded notify() proves the event really travelled that path: a report that called the hook
+    // directly would leave this record empty (and no handler would be the single landing point).
+    {
+        int argc = 1;
+        char program[] = "platform_window_test";
+        char* argv[] = { program, nullptr };
+        recording_application_t application{ argc, argv };
+        auto lifecycle_platform = std::make_unique<fake_platform_window_t>(extent_t{ 50, 40 }, false);
+        probe_window_t lifecycle_window{ std::move(lifecycle_platform) };
+
+        lifecycle_window.handle_focus(false);
+        CHECK(application.delivered.size() == 1);
+        const recording_application_t::delivered_t* delivered = last_delivery(application);
+        CHECK(delivered != nullptr && delivered->receiver == &lifecycle_window);
+        CHECK(delivered != nullptr
+              && delivered->type == ::hwshqtb::metaobject::event_type_enum::FOCUS_OUT);
+        CHECK(lifecycle_window.focus_lost_calls == 1); // the event reached the handler
+
+        lifecycle_window.handle_pointer_leave();
+        CHECK(application.delivered.size() == 2);
+        delivered = last_delivery(application);
+        CHECK(delivered != nullptr && delivered->receiver == &lifecycle_window);
+        CHECK(delivered != nullptr
+              && delivered->type == ::hwshqtb::metaobject::event_type_enum::LEAVE);
+        CHECK(lifecycle_window.leave_calls == 1);
+
+        lifecycle_window.handle_close();
+        CHECK(application.delivered.size() == 3);
+        delivered = last_delivery(application);
+        CHECK(delivered != nullptr && delivered->receiver == &lifecycle_window);
+        CHECK(delivered != nullptr
+              && delivered->type == ::hwshqtb::metaobject::event_type_enum::CLOSE);
+        CHECK(lifecycle_window.close_requested()); // the dispatched handler ran the close policy
+    }
 
     // ---- (13) title and visibility are the platform's, the flag is the window's -----------------------
     window.set_title("platform_window");

@@ -31,8 +31,8 @@ namespace hwshqtb::metaobject {
         friend class object_t;
         /// @brief The adopted identity is created by thread_data_t::current().
         friend struct detail::thread_data_t;
-        /// @brief event_dispatcher::instance(thread_t*) reads this object's data.
-        friend class event_dispatcher;
+        /// @brief event_dispatcher_t::instance(thread_t*) reads this object's data.
+        friend class event_dispatcher_t;
 
     public:
         /// @brief Construct the thread object (does not start it).

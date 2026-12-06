@@ -122,7 +122,6 @@ namespace hwshqtb::metaobject {
         std::string_view type_name() const noexcept;
 
         /// @brief Resolve the property's type.
-        /// @param obj Ignored (the registry is process-wide); kept for source compatibility.
         /// @return The corresponding type; an invalid meta_type_t when the handle is invalid or a
         ///         run-time built column names a type nothing has registered.
         /// @note The table stores the property type's NAME (there is no embedded interface column: a
@@ -133,7 +132,7 @@ namespace hwshqtb::metaobject {
         ///       it is a defensive query; read() throws bad_meta_type_t in the same situation, because
         ///       that is already an operation meant to produce a value.
         /// @sa meta_type_t::is_valid
-        meta_type_t type(const object_t& obj) const;
+        meta_type_t type() const;
         /// @}
 
         /// @name Capabilities and associated methods

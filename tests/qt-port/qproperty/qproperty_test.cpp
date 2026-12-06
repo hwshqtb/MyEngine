@@ -3,17 +3,17 @@
 //
 // QProperty<T> / QPropertyData<T> are ported as hwshqtb::metaobject::property_t (a handle over
 // any_t); Qt's property
-// bindings, evaluation-time dependency tracking and invalidation scheduler are the library's M17
-// layer (property_t.h). Qt's change handlers/notifiers/subscriptions are M17 Theme B:
-// property_t::on_value_changed() / subscribe() return a move-only
+// bindings, evaluation-time dependency tracking and invalidation scheduler are the library's
+// property_t.h layer. Qt's change handlers/notifiers/subscriptions port to
+// property_t::on_value_changed() / subscribe(), which return a move-only
 // property_change_handler_t whose lifetime is the registration (the union of Qt's
 // QPropertyChangeHandler<Functor> and QPropertyNotifier). One name for the registration: Qt's
 // QProperty::addNotifier() and QProperty::onValueChanged() are the same operation and both port to
 // on_value_changed(), so there is no add_notifier(). Qt's QObject-bound bindable properties are
-// M17 Theme G: property_t::from(object, property) is the one way to reach a property as a bindable
+// reached through property_t::from(object, property), the one way to reach a property as a bindable
 // (the reference backend; QUntypedBindable's "does this name a bindable" is its is_valid()), and the
-// class itself wires its bindable member to its notify signal in its constructor. Theme N adds
-// set_value_bypassing_bindings() and notify().
+// class itself wires its bindable member to its notify signal in its constructor.
+// set_value_bypassing_bindings() and notify() are the manual-notification ends of the surface.
 // QPropertyAlias is NOT ported (it is deprecated since Qt 6.6);
 // QUntypedBindable's read-only form is property_t::as_read_only() (B1); its metatype check is the
 // declared-type set_binding() overload (B2); QPropertyBindingPrivate::scheduleNotify() is
@@ -53,7 +53,8 @@
 //   testNewStuff, genericPropertyBinding, genericPropertyBindingBool, quntypedBindableApi,
 //   readonlyConstQBindable, scheduleNotify.
 //
-// Left out of this round (1) — a partial port is possible, but its remaining block is theme C:
+// Left out of this round (1) — a partial port is possible; what keeps propertyAdaptorBinding whole
+// is the per-object observer bookkeeping:
 //   propertyAdaptorBinding (the adaptor's VALUE/notification behaviour is expressible with
 //   property_t::from() — a view is the adaptor for a notifiable non-BINDABLE property; its
 //   per-object observer counts ride on Qt's per-object QPropertyAdaptorSlotObject binding data,
@@ -65,19 +66,8 @@
 // Out of scope for this model (3) — marked at their sites:
 //   inheritQUntypedPropertyData (no property-data base to be derived from),
 //   bindingGroupMovingBindingData (no per-object binding-data pointer that could move), and
-//   qpropertyAlias (QPropertyAlias is deprecated in Qt 6.6; the port's property_alias was not
-//   equivalent — it fired on a value change, not on a binding change — and was deleted).
-//
-// Themes:
-//   A recomputation timing (read-time evaluation, with the batched round-end flush); B change
-//   handlers / notifiers / subscribe; C binding handles (take / replace / sticky); D binding errors
-//   and source locations; E property update groups; G QObject-bound bindable properties,
-//   QMetaProperty::bindable(), compat properties (property adaptors' per-object counts stay out);
-//   H untyped bindable interface and binding-storage introspection (read-only handles and the
-//   declared-type check are in, the storage introspection is not); I QPropertyObserver;
-//   J QPropertyAlias (not ported: deprecated in Qt 6.6); K value operators (operator-> / operator*,
-//   no implicit conversion);
-//   L thread-affine binding storage; N manual notification (setValueBypassingBindings / notify()).
+//   qpropertyAlias (QPropertyAlias is deprecated in Qt 6.6; the port's former property_alias was not
+//   equivalent — it fired on a value change, not on a binding change — and is absent).
 //
 // Spellings and mechanisms adapted (no asserted value changes):
 //   * QVERIFY/QCOMPARE -> CHECK.
@@ -89,12 +79,12 @@
 //   * Qt's implicit conversion QProperty<T> -> T, and the arithmetic / logical / comparison
 //     expressions built on it (`firstDependency + secondDependency`, `first && second`,
 //     `if (property)`), are spelled .value().get<T>(); the erased handle has no operator-> /
-//     operator* of its own (Theme K is expressed by reading the value back and dereferencing IT).
+//     operator* of its own (the port reads the value back and dereferences that).
 //   * Qt recomputes a dirty property when it is read. property_t::value() does the same: it
 //     evaluates the binding and consumes its queued scheduler entry, so a read here is exactly the
-//     read Qt performs (Theme A). A property that is never read is still recomputed by
+//     read Qt performs. A property that is never read is still recomputed by
 //     flush_bindings(), hooked at the end of every event-dispatcher round
-//     (binding_flush_guard in event_dispatcher::process_events). No local flush helper is needed.
+//     (binding_flush_guard_t in event_dispatcher_t::process_events). No local flush helper is needed.
 //   * QPropertyBinding<T>::isNull() -> !property_t::has_binding(): the same fact, inverted.
 //   * QString / QSignalSpy assertions -> plain counters. A signal assertion counts the emissions
 //     through a functor connection (object_t::connect(signature, fn)); Qt's QSignalSpy(&object,
@@ -107,8 +97,8 @@
 //     have dropped the property's change handlers by the time a destroyed() slot writes a dependency.
 //   * Q_OBJECT_BINDABLE_PROPERTY(Class, Type, data, &Class::signal) -> a property_t member plus
 //     the property's annotation naming the signal, plus ONE line in the class's constructor that
-//     subscribes the member to that signal (the meta layer no longer installs that hook — M17 stage 2
-//     deleted the accessor layer). The trigger points are Qt's: every real value change, including an
+//     subscribes the member to that signal; the class is the only place the hook is installed).
+//     The trigger points are Qt's: every real value change, including an
 //     install whose first result differs, plus a manual notify().
 //   * Q_NOTIFIED_PROPERTY / Q_OBJECT_*_PROPERTY initialisation arguments are not expressible as
 //     reflected properties; where Qt asserts only the resulting values (the two functions ported in
@@ -118,21 +108,21 @@
 //     -> property_t::subscribe(). Both return the same move-only property_change_handler_t, and
 //     `notifier = {}` (Qt's QPropertyNotifier reset) becomes a move-assignment of an empty handle —
 //     the same detach-on-reset lifetime rule.
-//   * Theme C: QPropertyBinding<T> -> property_binding_t (one erased handle type; takeBinding() and
+//   * QPropertyBinding<T> -> property_binding_t (one erased handle type; takeBinding() and
 //     binding() return it, setBinding() accepts it). Qt's Qt::makePropertyBinding(f) has no
 //     counterpart as a free function; the handle's own constructor takes the closure and the
 //     source location (property_binding_t(f)), which is the same object one statement earlier.
 //     Where Qt calls QBindable::setBinding(Qt::makePropertyBinding(f)), the port installs through the
 //     property view: property_t::from(object, property).set_binding(f).
-//   * Theme D: QPropertyBindingError -> property_binding_t_error_t; .type() -> .kind,
+//   * QPropertyBindingError -> property_binding_t_error_t; .type() -> .kind,
 //     .description() -> .message, .hasError() -> .has_error(). Qt's eager propagation evaluates a
-//     dependant binding while the dependency is being written; the library evaluates on read
-//     (Theme A), so where Qt's loop error appears as a side effect of a write, the port performs
+//     dependant binding while the dependency is being written; the library evaluates on read, so
+//     where Qt's loop error appears as a side effect of a write, the port performs
 //     the read that triggers the same evaluation. Each such site is marked RE-EXPRESSED.
-//   * Theme E: QScopedPropertyUpdateGroup -> property_update_group_t, Qt::beginPropertyUpdateGroup()
+//   * QScopedPropertyUpdateGroup -> property_update_group_t, Qt::beginPropertyUpdateGroup()
 //     / Qt::endPropertyUpdateGroup() -> begin_property_update_group_t() /
 //     end_property_update_group_t().
-//   * Theme G: QUntypedBindable -> property_t (the reference view created by property_t::from());
+//   * QUntypedBindable -> property_t (the reference view created by property_t::from());
 //     QMetaProperty::bindable(&object) -> property_t::from(object, property);
 //     QUntypedBindable::isBindable() (Qt's "the handle names a bindable") -> property_t::is_valid();
 //     the QtPrivate::isAnyBindingEvaluating() probe -> is_binding_evaluating(). The old `bindable_xxx()`
@@ -232,10 +222,10 @@ std::size_t dependencies(const property_t& property) noexcept {
 // ---------------------------------------------------------------------------
 
 /// tst_qproperty.cpp: DtorCounter (line 22) — counts the destruction of a captured binding object.
-struct dtor_counter {
+struct dtor_counter_t {
     static inline int counter = 0;
     bool should_increment = false;
-    ~dtor_counter() {
+    ~dtor_counter_t() {
         if (should_increment) {
             ++counter;
         }
@@ -243,34 +233,34 @@ struct dtor_counter {
 };
 
 /// tst_qproperty.cpp: Uncomparable (line 1016) — a type with deleted comparison operators.
-struct uncomparable {
+struct uncomparable_t {
     int data = -1;
     bool changed_called = false;
 
-    uncomparable(int value = 0) : data(value) { }
-    uncomparable(const uncomparable& other) {
+    uncomparable_t(int value = 0) : data(value) { }
+    uncomparable_t(const uncomparable_t& other) {
         data = other.data;
         changed_called = false;
     }
-    uncomparable(uncomparable&& other) {
-        data = other.data;
-        changed_called = false;
-        other.data = -1;
-        other.changed_called = false;
-    }
-    uncomparable& operator=(const uncomparable& other) {
-        data = other.data;
-        return *this;
-    }
-    uncomparable& operator=(uncomparable&& other) {
+    uncomparable_t(uncomparable_t&& other) {
         data = other.data;
         changed_called = false;
         other.data = -1;
         other.changed_called = false;
+    }
+    uncomparable_t& operator=(const uncomparable_t& other) {
+        data = other.data;
         return *this;
     }
-    bool operator==(const uncomparable&) = delete;
-    bool operator!=(const uncomparable&) = delete;
+    uncomparable_t& operator=(uncomparable_t&& other) {
+        data = other.data;
+        changed_called = false;
+        other.data = -1;
+        other.changed_called = false;
+        return *this;
+    }
+    bool operator==(const uncomparable_t&) = delete;
+    bool operator!=(const uncomparable_t&) = delete;
 
     void changed() {
         changed_called = true;
@@ -278,17 +268,17 @@ struct uncomparable {
 };
 
 /// tst_qproperty.cpp: CustomType (line 2104).
-struct custom_type {
-    custom_type() = default;
-    custom_type(int value) : value(value) { }
-    custom_type(int value, int another_value) : value(value), another_value(another_value) { }
-    custom_type(const custom_type&) = default;
-    custom_type(custom_type&&) = default;
-    ~custom_type() = default;
-    custom_type& operator=(const custom_type&) = default;
-    custom_type& operator=(custom_type&&) = default;
+struct custom_type_t {
+    custom_type_t() = default;
+    custom_type_t(int value) : value(value) { }
+    custom_type_t(int value, int another_value) : value(value), another_value(another_value) { }
+    custom_type_t(const custom_type_t&) = default;
+    custom_type_t(custom_type_t&&) = default;
+    ~custom_type_t() = default;
+    custom_type_t& operator=(const custom_type_t&) = default;
+    custom_type_t& operator=(custom_type_t&&) = default;
 
-    bool operator==(const custom_type& other) const {
+    bool operator==(const custom_type_t& other) const {
         return (value == other.value) && (another_value == other.another_value);
     }
 
@@ -299,30 +289,30 @@ struct custom_type {
 /// tst_qproperty.cpp: PropertyWithInitializationTester (line 2123), reduced to the data the ported
 /// assertions read: Qt's Q_OBJECT_BINDABLE_PROPERTY_WITH_ARGS / Q_OBJECT_COMPAT_PROPERTY_WITH_ARGS
 /// initialisers become bindable value constructors (same initial values).
-struct property_with_initialization_tester {
+struct property_with_initialization_tester_t {
     property_t prop1_data{ any_t(5) };
-    property_t prop2_data{ any_t(custom_type(5)) };
-    property_t prop3_data{ any_t(custom_type(10, 20)) };
+    property_t prop2_data{ any_t(custom_type_t(5)) };
+    property_t prop3_data{ any_t(custom_type_t(10, 20)) };
 
     int prop1() {
         return prop1_data.value().get<int>();
     }
-    custom_type prop2() {
-        return prop2_data.value().get<custom_type>();
+    custom_type_t prop2() {
+        return prop2_data.value().get<custom_type_t>();
     }
-    custom_type prop3() {
-        return prop3_data.value().get<custom_type>();
+    custom_type_t prop3() {
+        return prop3_data.value().get<custom_type_t>();
     }
 };
 
 /// tst_qproperty.cpp: ReallocObject (line 1275), reduced to its value graph.
-struct realloc_object {
+struct realloc_object_t {
     property_t v{ any_t(0) };
     property_t x{ any_t(0) };
     property_t y{ any_t(0) };
     property_t z{ any_t(0) };
 
-    realloc_object() {
+    realloc_object_t() {
         v.set_binding([this]() {
             return any_t(x.value().get<int>() + y.value().get<int>() + z.value().get<int>());
         });
@@ -330,14 +320,15 @@ struct realloc_object {
 };
 
 /// tst_qproperty.cpp: BindingLoopTester (line 605), reduced to the two eager bindables the ported
-/// assertions read: Qt's Q_OBJECT_COMPAT_PROPERTY + notify() layer is Theme G's compat half (out of
-/// this round), and the assertions only look at the two bindings' error states.
-struct binding_loop_tester {
+/// assertions read: Qt's Q_OBJECT_COMPAT_PROPERTY + notify() layer is the compat half of the
+/// object-bound layer (not ported), and the assertions only look at the two bindings' error
+/// states.
+struct binding_loop_tester_t {
     property_t eager_data{ any_t(0) };
     property_t eager_data2{ any_t(0) };
 
     /// The Qt constructor binds the two properties into a 2-cycle and then writes the source.
-    explicit binding_loop_tester(property_t* i) {
+    explicit binding_loop_tester_t(property_t* i) {
         eager_data.set_binding([this, i]() {
             return any_t(eager_data2.value().get<int>() + i->value().get<int>());
         });
@@ -348,29 +339,28 @@ struct binding_loop_tester {
 
     /// Qt's second block constructs the tester without the source property and installs bindings
     /// afterwards.
-    binding_loop_tester() = default;
+    binding_loop_tester_t() = default;
 };
 
 // ---------------------------------------------------------------------------
-// Theme G: the object-bound layer (tst_qproperty.cpp: MyQObject at line 1170,
+// The object-bound layer (tst_qproperty.cpp: MyQObject at line 1170,
 // ClassWithNotifiedProperty at line 928, FakeDependencyCreator at line 1738).
 //
 // A Q_OBJECT_BINDABLE_PROPERTY(Class, Type, data, &Class::signal) becomes:
 //   * a property_t member (the property data, exactly Qt's storage),
 //   * a SIGNAL declaration for the notify signal,
-//   * and ONE subscription in the class's constructor: the member's change handler emits the signal
-//     (the meta layer no longer installs that hook — M17 stage 2). The handle it returns is a class
-//     member, because the handle IS the registration.
+//   * and ONE subscription in the class's constructor: the member's change handler emits the signal.
+//     The handle it returns is a class member, because the handle IS the registration.
 // ---------------------------------------------------------------------------
 
 /// tst_qproperty.cpp: MyQObject (line 1170). foo/bar are the BINDABLE ones; read/computed are the
 /// plain read-only properties the compat half would need (the assertions only read them).
-struct my_qobject : object_t {
+struct my_qobject_t : object_t {
     OBJECT
 public:
-    /// Qt's Q_OBJECT_BINDABLE_PROPERTY notify callbacks, written explicitly (M17 stage 2): each
+    /// Qt's Q_OBJECT_BINDABLE_PROPERTY notify callbacks, written explicitly: each
     /// property's own property member drives its signal.
-    my_qobject() {
+    my_qobject_t() {
         _foo_notifier =
             foo_data.on_value_changed([this] { foo_changed(foo_data.value().get<int>()); });
         _bar_notifier = bar_data.on_value_changed([this] { bar_changed(); });
@@ -444,15 +434,15 @@ private:
     property_change_handler_t _foo_notifier;
     property_change_handler_t _bar_notifier;
 };
-META_OBJECT(my_qobject);
+META_OBJECT(my_qobject_t);
 
 /// tst_qproperty.cpp: ClassWithNotifiedProperty (line 928). Qt passes a callback to
 /// Q_OBJECT_BINDABLE_PROPERTY; here that callback is the constructor's subscription, and the signal
 /// connection records the value.
-struct class_with_notified_property : object_t {
+struct class_with_notified_property_t : object_t {
     OBJECT
 public:
-    class_with_notified_property() {
+    class_with_notified_property_t() {
         _notifier = property_data.on_value_changed(
             [this] { property_changed(property_data.value().get<int>()); });
         connect("property_changed(int) const", [this]() { recorded_values.push_back(property()); });
@@ -472,16 +462,16 @@ public:
 private:
     property_change_handler_t _notifier;
 };
-META_OBJECT(class_with_notified_property);
+META_OBJECT(class_with_notified_property_t);
 
 /// tst_qproperty.cpp: FakeDependencyCreator (line 1738): three BINDABLE properties, each with a
 /// notifier, plus setters that write and notify manually (Qt's Q_OBJECT_COMPAT_PROPERTY setters).
-struct fake_dependency_creator : object_t {
+struct fake_dependency_creator_t : object_t {
     OBJECT
 public:
     /// Qt's three Q_OBJECT_COMPAT_PROPERTY declarations install the notify hooks; here each property's
     /// bindable member is wired to its signal by the constructor.
-    fake_dependency_creator() {
+    fake_dependency_creator_t() {
         _prop1_notifier = prop1_data.on_value_changed([this] { prop1_changed(); });
         _prop2_notifier = prop2_data.on_value_changed([this] { prop2_changed(); });
         _prop3_notifier = prop3_data.on_value_changed([this] { prop3_changed(); });
@@ -522,17 +512,17 @@ private:
     property_change_handler_t _prop2_notifier;
     property_change_handler_t _prop3_notifier;
 };
-META_OBJECT(fake_dependency_creator);
+META_OBJECT(fake_dependency_creator_t);
 
 /// tst_qproperty.cpp: CompatPropertyTester (line 1594) — the four compat properties. Qt's
 /// Q_OBJECT_COMPAT_PROPERTY setter + notify-signal pair becomes a setter that writes the data member
 /// plus the constructor's one-line data-member-to-signal subscriptions (the MyQObject pattern).
 /// prop3 carries Qt's default argument (1); prop4 carries Qt's getter (0 is reported as 42) AND its
 /// default 0.
-struct compat_property_tester : object_t {
+struct compat_property_tester_t : object_t {
     OBJECT
 public:
-    compat_property_tester() {
+    compat_property_tester_t() {
         _prop1_notifier = prop1_data.on_value_changed([this] { prop1_changed(); });
         _prop2_notifier = prop2_data.on_value_changed(
             [this] { prop2_changed(prop2_data.value().get<int>()); });
@@ -601,7 +591,7 @@ private:
     property_change_handler_t _prop3_notifier;
     property_change_handler_t _prop4_notifier;
 };
-META_OBJECT(compat_property_tester);
+META_OBJECT(compat_property_tester_t);
 
 /// tst_qproperty.cpp: ChangeDuringDtorTester (line 278) — the object whose compat property is written
 /// from its own destroyed() signal. Qt declares
@@ -611,10 +601,10 @@ META_OBJECT(compat_property_tester);
 /// `bindableProp().setBinding(...)` / `onValueChanged(...)` are its own set_binding() /
 /// on_value_changed() (the compat-property pattern above: one constructor line subscribes the member to
 /// the notify signal; Qt's compat property declares no signal, the port's property views need one).
-struct change_during_dtor_tester : object_t {
+struct change_during_dtor_tester_t : object_t {
     OBJECT
 public:
-    change_during_dtor_tester() {
+    change_during_dtor_tester_t() {
         _prop_notifier = prop_data.on_value_changed([this] { prop_changed(); });
     }
 
@@ -631,7 +621,7 @@ public:
 private:
     property_change_handler_t _prop_notifier;
 };
-META_OBJECT(change_during_dtor_tester);
+META_OBJECT(change_during_dtor_tester_t);
 
 /// tst_qproperty.cpp: TestObject (line 2456) — two compat properties driven through their setters by
 /// the two notify signals, plus a plain signalled property.
@@ -785,8 +775,8 @@ void recursive_dependency() {
 
 // ported from tst_qproperty.cpp: bindingFunctionDtorCalled() (line 341)
 void binding_function_dtor_called() {
-    dtor_counter::counter = 0;
-    dtor_counter counter;
+    dtor_counter_t::counter = 0;
+    dtor_counter_t counter;
 
     {
         property_t property{ any_t(0) };
@@ -797,7 +787,7 @@ void binding_function_dtor_called() {
         CHECK(property.value().get<int>() == 42);
     }
 
-    CHECK(dtor_counter::counter == 1);
+    CHECK(dtor_counter_t::counter == 1);
 }
 
 // ported from tst_qproperty.cpp: switchBinding() (line 356)
@@ -866,25 +856,25 @@ void set_binding_functor() {
 
 // ported from tst_qproperty.cpp: typeNoOperatorEqual() (line 1014)
 void type_no_operator_equal() {
-    uncomparable u1 = { 13 };
-    uncomparable u2 = { 27 };
+    uncomparable_t u1 = { 13 };
+    uncomparable_t u2 = { 27 };
 
-    property_t p1{ any_t(uncomparable{}) };
-    property_t p2{ any_t(uncomparable{}) };
+    property_t p1{ any_t(uncomparable_t{}) };
+    property_t p2{ any_t(uncomparable_t{}) };
     p2.set_binding([&]() { return p1.value(); });
 
-    CHECK(p1.value().get<uncomparable>().data == p2.value().get<uncomparable>().data);
+    CHECK(p1.value().get<uncomparable_t>().data == p2.value().get<uncomparable_t>().data);
     p1.set_value(any_t(u1));
-    CHECK(p1.value().get<uncomparable>().data == u1.data);
-    CHECK(p1.value().get<uncomparable>().data == p2.value().get<uncomparable>().data);
+    CHECK(p1.value().get<uncomparable_t>().data == u1.data);
+    CHECK(p1.value().get<uncomparable_t>().data == p2.value().get<uncomparable_t>().data);
     p2.set_value(any_t(u2));
-    CHECK(p1.value().get<uncomparable>().data == u1.data);
-    CHECK(p2.value().get<uncomparable>().data == u2.data);
+    CHECK(p1.value().get<uncomparable_t>().data == u1.data);
+    CHECK(p2.value().get<uncomparable_t>().data == u2.data);
 
-    property_t p3{ any_t(uncomparable{}) };
+    property_t p3{ any_t(uncomparable_t{}) };
     p3.set_binding([&]() { return p1.value(); });
     p1.set_value(any_t(u1));
-    CHECK(p1.value().get<uncomparable>().data == p3.value().get<uncomparable>().data);
+    CHECK(p1.value().get<uncomparable_t>().data == p3.value().get<uncomparable_t>().data);
 }
 
 // ported from tst_qproperty.cpp: bindingValueReplacement() (line 1103)
@@ -895,7 +885,7 @@ void binding_value_replacement() {
 
 // ported from tst_qproperty.cpp: bindablePropertyWithInitialization() (line 2156)
 void bindable_property_with_initialization() {
-    property_with_initialization_tester tester;
+    property_with_initialization_tester_t tester;
 
     CHECK(tester.prop1() == 5);
     CHECK(tester.prop2().value == 5);
@@ -929,7 +919,7 @@ void binding_with_deleted_dependency() {
     CHECK(property_selector.value().get<int>() == dynamic_property->value().get<int>());
 
     // The dependency dies while the binding is installed: its destructor tells the dependant to drop
-    // it (Theme M). The dependant keeps the value it last computed and remains readable.
+    // it. The dependant keeps the value it last computed and remains readable.
     dynamic_property.reset();
 
     CHECK(property_selector.value().get<int>() == 100);
@@ -971,29 +961,29 @@ void arrow_and_star_operator() {
     // Qt's QTypeTraits::is_dereferenceable_v<Dereferenceable> (line 918) is a trait over a type with
     // operator->; the erased handle has no operator-> of its own, so the value is read back and the
     // VALUE's own operator-> performs the member lookup (the same requirement, stated directly).
-    struct dereferenceable {
+    struct dereferenceable_t {
         std::string text;
         std::string* operator->() { return &text; }
         const std::string* operator->() const { return &text; }
     };
-    static_assert(requires(const dereferenceable& object) { object.operator->(); });
+    static_assert(requires(const dereferenceable_t& object) { object.operator->(); });
 
-    property_t object_pointer_t{ any_t(dereferenceable{ text }) };
-    CHECK(object_pointer_t.value().get<dereferenceable>().operator->()->size()
+    property_t object_pointer_t{ any_t(dereferenceable_t{ text }) };
+    CHECK(object_pointer_t.value().get<dereferenceable_t>().operator->()->size()
           == text.size());
     CHECK(*pointer.value().get<std::string*>() == text);  // Qt's line 922 repeats **prop, not **prop2
 
     // Qt's QSharedPointer<QObject> block (lines 924-929): the shared pointer is dereferenceable
     // through its own operator->, which the value read-back forwards to.
-    struct named_object {
+    struct named_object_t {
         std::string name;
     };
-    auto object = std::make_shared<named_object>();
+    auto object = std::make_shared<named_object_t>();
     object->name = text;
 
-    property_t shared_pointer{ any_t(std::shared_ptr<named_object>(object)) };
-    CHECK(shared_pointer.value().get<std::shared_ptr<named_object>>()->name == text);
-    CHECK(shared_pointer.value().get<std::shared_ptr<named_object>>() == object);
+    property_t shared_pointer{ any_t(std::shared_ptr<named_object_t>(object)) };
+    CHECK(shared_pointer.value().get<std::shared_ptr<named_object_t>>()->name == text);
+    CHECK(shared_pointer.value().get<std::shared_ptr<named_object_t>>() == object);
 }
 
 // ported from tst_qproperty.cpp: changeHandler() (line 467)
@@ -1143,7 +1133,7 @@ void change_property_from_within_change_handler2() {
 // subscription, so the trigger points are Qt's: every real value change, including a binding install
 // whose first result differs, and the manual notify().
 void notified_property() {
-    class_with_notified_property instance;
+    class_with_notified_property_t instance;
     std::array<property_t, 5> other_properties{ property_t{ any_t(0) }, property_t{ any_t(0) },
                                                 property_t{ any_t(0) }, property_t{ any_t(0) },
                                                 property_t{ any_t(0) } };
@@ -1221,9 +1211,9 @@ void notified_property() {
 // ported from tst_qproperty.cpp: qobjectObservers() (line 1400)
 // Qt's MyQObject exposes bindableFoo()/bindableBar() over Q_OBJECT_BINDABLE_PROPERTY members and
 // setFoo()/setBar() write them; the assertions are the handler counts across those writes. The
-// accessors are gone (M17 stage 2): the property-as-bindable is property_t::from().
+// property-as-bindable is property_t::from().
 void qobject_observers() {
-    my_qobject object;
+    my_qobject_t object;
     object.listen();                                // the signal connections (Qt: the declaration)
     const meta_property_t foo_property = object.meta_object()->property("foo");
     CHECK(foo_property.is_valid());
@@ -1484,8 +1474,8 @@ void qobject_bindable_reallocated_binding_storage() {
     // is never read (Qt asserts nothing about it): the whole function is `x = 1; QCOMPARE(v.value(),
     // 1)` on a value graph, which is exactly what the port asserts. The port's bindables are
     // standalone objects with no per-object storage to reallocate, so the reallocation trigger stays
-    // the one Theme G fact this function does not reproduce — no assertion depends on it.
-    realloc_object object;
+    // the one object-bound fact this function does not reproduce — no assertion depends on it.
+    realloc_object_t object;
     object.x.set_value(any_t(1));
     CHECK(object.v.value().get<int>() == 1);
 }
@@ -1553,7 +1543,7 @@ void uninstalled_binding_does_not_evaluate() {
 
     // Sanity check: if we force a binding reevaluation,
     j.set_value(any_t(42));
-    // the binding function will be called again. The library evaluates on read (Theme A), so read
+    // the binding function will be called again. The library evaluates on read, so read
     // the property here — that is the point where Qt has already re-evaluated it.
     CHECK(i.value().get<int>() == 42);
     CHECK(binding_evaluation_counter == 2);
@@ -1613,9 +1603,9 @@ void realloc() {
 }
 
 // ---------------------------------------------------------------------------
-// Ported in full — the second half: Theme A/H counts, compat properties, and the
-// read-only/declared-type/notify-on-install additions. The C design decisions and the D model
-// limits are collected at the end of the file.
+// Ported in full — the second half: the read-time/flush recompute counts, compat properties, and the
+// read-only/declared-type/notify-on-install additions. The design decisions and model limits are
+// collected at the end of the file.
 // ---------------------------------------------------------------------------
 
 // ported from tst_qproperty.cpp: takeBinding() (line 404)
@@ -1735,7 +1725,7 @@ void binding_loop() {
     });
 
     third_prop.set_value(any_t(10));
-    // RE-EXPRESSED (Theme A): Qt's eager propagation evaluates firstProp's binding while
+    // RE-EXPRESSED: Qt's eager propagation evaluates firstProp's binding while
     // thirdProp.setValue(10) notifies, and that evaluation re-enters firstProp through secondProp.
     // The library evaluates on read, so this read is where the same evaluation (and the same loop
     // detection) happens. The asserted error is identical.
@@ -1744,8 +1734,8 @@ void binding_loop() {
 
     {
         property_t i{ any_t(0) };
-        binding_loop_tester tester(&i);
-        // RE-EXPRESSED (Theme A): the constructor's setBinding calls and the source write mark the
+        binding_loop_tester_t tester(&i);
+        // RE-EXPRESSED: the constructor's setBinding calls and the source write mark the
         // graph; the round-end flush is what performs the evaluations Qt's eager propagation does
         // immediately, and both bindings of the 2-cycle are then reported.
         flush_bindings();
@@ -1753,7 +1743,7 @@ void binding_loop() {
         CHECK(tester.eager_data2.binding().error().kind == property_binding_t_error_t::kind_enum::BINDING_LOOP);
     }
     {
-        binding_loop_tester tester;
+        binding_loop_tester_t tester;
         auto handler = tester.eager_data.on_value_changed([&]() {
             tester.eager_data.set_binding([]() { return 42; });
         });
@@ -1837,7 +1827,7 @@ void quntyped_bindable_api() {
     CHECK(iprop.value().get<int>() == 42);
 
     // Qt: QUntypedPropertyBinding binding = bindable.takeBinding(); QVERIFY(!bindable.hasBinding());
-    // M17 stage 3: take_binding() lives on property_t, so the erased take is the same call Qt makes.
+    // take_binding() lives on property_t, so the erased take is the same call Qt makes.
     property_binding_t taken = iprop.take_binding();
     CHECK(!iprop.has_binding());
     CHECK(!taken.is_null());
@@ -1897,7 +1887,7 @@ void readonly_const_q_bindable() {
 // ported from tst_qproperty.cpp: qobjectBindableManualNotify() (line 1231)
 void qobject_bindable_manual_notify() {
     // Given an object of type MyQObject,
-    my_qobject object;
+    my_qobject_t object;
     object.listen();                                // the signal connections (Qt: the declaration)
     // track its foo property's change count,
     // Qt: QMetaProperty fooProp = object.metaObject()->property(fooIndex); fooProp.bindable(&object).
@@ -1947,7 +1937,7 @@ void qobject_bindable_manual_notify() {
 // ported from tst_qproperty.cpp: qobjectBindableSignalTakingNewValue() (line 1291)
 void qobject_bindable_signal_taking_new_value() {
     // Given an object of type MyQObject,
-    my_qobject object;
+    my_qobject_t object;
     object.listen();                                // the signal connections (Qt: the declaration)
     // and tracking the values emitted via its fooChanged signal,
     int new_value = -1;
@@ -1975,8 +1965,8 @@ void qobject_bindable_signal_taking_new_value() {
 }
 
 // ported from tst_qproperty.cpp: testNewStuff() (line 1313)
-// The accessors this function used are gone (M17 stage 2). It keeps naming the property DATA MEMBERS,
-// which is exactly what the deleted `bindableFoo()` returned: the erased API this function exercises
+// It names the property DATA MEMBERS, the same objects the erased bindable API hands out: the erased
+// API this function exercises
 // (property_binding_t handles, property_t::value()) is the counterpart of the typed one, so the
 // reference view is covered by qobjectObservers / qobjectBindableManualNotify /
 // qobjectBindableSignalTakingNewValue / metaProperty as well.
@@ -1984,7 +1974,7 @@ void test_new_stuff() {
     // Qt's first block: the READ-ONLY view of the property refuses the install (with a warning) and
     // still reports a binding installed through the writable interface; isReadOnly() distinguishes the
     // two handles. B1 is the read-only flag on the handle.
-    my_qobject test_read_only;
+    my_qobject_t test_read_only;
     property_t writable_foo = property_t::from(test_read_only, test_read_only.meta_object()->property("foo"));
     property_t read_only_foo = writable_foo.as_read_only();
     CHECK(read_only_foo.is_read_only());
@@ -1999,7 +1989,7 @@ void test_new_stuff() {
     CHECK(read_only_foo.has_binding());                     // Qt: QVERIFY(bindable.hasBinding())
     CHECK(read_only_foo.value().get<int>() == 42);
 
-    my_qobject object;
+    my_qobject_t object;
     object.listen();                                // the signal connections (Qt: the declarations)
     CHECK(!property_t::from(object, object.meta_object()->property("foo")).is_read_only());
 
@@ -2082,7 +2072,7 @@ void test_new_stuff() {
 
 // ported from tst_qproperty.cpp: compatBindings() (line 1423)
 void compat_bindings() {
-    my_qobject object;
+    my_qobject_t object;
     object.listen();                                // Qt's three connect() calls (foo, bar, compat)
 
     CHECK(object.compat_data.value().get<int>() == 0);   // Qt: QCOMPARE(object.compatData, 0)
@@ -2140,7 +2130,7 @@ void compat_bindings() {
 
 // ported from tst_qproperty.cpp: metaProperty() (line 1479)
 void meta_property() {
-    my_qobject object;
+    my_qobject_t object;
     object.listen();                                // the signal connections (Qt: the notify hooks)
     CHECK(object.foo_changed_count == 0);
     object.set_foo(10);
@@ -2160,8 +2150,8 @@ void meta_property() {
     property_t foo_bindable = property_t::from(object, foo_property);
     CHECK(foo_bindable.is_valid());
     // Qt: QVERIFY(fooBindable.isBindable()) — QUntypedBindable's "does this name a bindable", which is
-    // this handle's is_valid(). The meta-level answer is value-derived: bindable iff notifiable
-    // (M17 stage 3), and is_notifiable() is that query — QMetaProperty::isBindable() is not ported
+    // this handle's is_valid(). The meta-level answer is value-derived: bindable iff notifiable,
+    // and is_notifiable() is that query — QMetaProperty::isBindable() is not ported
     // separately, and `foo` has a notifier.
     CHECK(foo_property.is_notifiable());
     CHECK(!foo_bindable.has_binding());
@@ -2238,7 +2228,7 @@ void modify_observer_list_while_iterating() {
 
 // ported from tst_qproperty.cpp: compatPropertyNoDobuleNotification() (line 1661)
 void compat_property_no_dobule_notification() {
-    compat_property_tester tester;
+    compat_property_tester_t tester;
     int counter = 0;
     property_t iprop{ any_t(1) };
     // Qt: tester.bindableProp1().setBinding([&]() -> int {return iprop;}).
@@ -2251,7 +2241,7 @@ void compat_property_no_dobule_notification() {
 
 // ported from tst_qproperty.cpp: compatPropertySignals() (line 1672)
 void compat_property_signals() {
-    compat_property_tester tester;
+    compat_property_tester_t tester;
 
     // Compat property with signal. Signal has parameter.
     // Qt: QProperty<int> prop2Observer; prop2Observer.setBinding(tester.bindableProp2().makeBinding())
@@ -2327,7 +2317,7 @@ void compat_property_signals() {
 
 // ported from tst_qproperty.cpp: noFakeDependencies() (line 1770)
 void no_fake_dependencies() {
-    fake_dependency_creator fdc;                    // the notify subscriptions live in its constructor
+    fake_dependency_creator_t fdc;                    // the notify subscriptions live in its constructor
     int binding_function_called = 0;
     // Qt: fdc.bindableProp1().setBinding([&]() -> int {++bindingFunctionCalled; return fdc.prop2();});
     // The deleted accessor returned prop1_data, so the binding goes on the property's own backend
@@ -2416,14 +2406,14 @@ void grouped_notification_consistency() {
 // ported from tst_qproperty.cpp: bindingGroupBindingDeleted() (line 2300)
 void binding_group_binding_deleted() {
     // Qt's ClassWithNotifiedProperty is a bindable property plus its notify callback; here the
-    // callback is the Theme B handle the instance registers (notified_property()).
-    struct class_with_notified_property {
+    // callback is the change-handler handle the instance registers (notified_property()).
+    struct class_with_notified_property_t {
         property_t property{ any_t(0) };
         property_change_handler_t notifier;
     };
 
-    auto deleter = std::make_unique<class_with_notified_property>();
-    auto to_be_deleted = std::make_unique<class_with_notified_property>();
+    auto deleter = std::make_unique<class_with_notified_property_t>();
+    auto to_be_deleted = std::make_unique<class_with_notified_property_t>();
 
     bool called_handler = false;
     deleter->property.set_binding([&]() {
@@ -2447,7 +2437,7 @@ void binding_group_binding_deleted() {
 
 // ported from tst_qproperty.cpp: bindableInterfaceOfCompatPropertyUsesSetter() (line 2381)
 void bindable_interface_of_compat_property_uses_setter() {
-    my_qobject obj;
+    my_qobject_t obj;
     // Qt: QBindable<int> bindable = obj.bindableCompat() — the compat property's bindable interface.
     property_t bindable = property_t::from(obj, obj.meta_object()->property("compat"));
     CHECK(bindable.is_valid());
@@ -2463,10 +2453,9 @@ void self_binding_should_not_crash() {
     CHECK(i.binding().error().has_error());                // Qt: QVERIFY(i.binding().error().hasError())
 }
 
-// Qt's qpropertyAlias() (tst_qproperty.cpp line 2397) is NOT ported: QPropertyAlias was deprecated
-// in Qt 6.6 and the class this port used to expose (property_alias) had different semantics — Qt's
-// alias observer fires when the property's BINDING changes, the port's handler fired on a value
-// change.
+// Qt's qpropertyAlias() (tst_qproperty.cpp line 2397) is NOT ported: QPropertyAlias is deprecated
+// in Qt 6.6, and a value-change notification is not the same thing — Qt's alias observer fires when
+// the property's BINDING changes.
 
 // ported from tst_qproperty.cpp: scheduleNotify() (line 2419)
 void schedule_notify() {
@@ -2531,8 +2520,8 @@ void deref_from_observer() {
     int triggered = 0;
     property_t source{ any_t(11) };
 
-    dtor_counter::counter = 0;
-    dtor_counter counter;
+    dtor_counter_t::counter = 0;
+    dtor_counter_t counter;
 
     property_t target{ any_t(0) };
     target.set_binding([&triggered, &source, counter]() mutable {
@@ -2548,7 +2537,7 @@ void deref_from_observer() {
         // holding its moved closure and shared state.
         CHECK(triggered == 1);
         source.set_value(any_t(25));
-        CHECK(target.value().get<int>() == 27);     // Theme A: the read performs the recompute Qt does eagerly
+        CHECK(target.value().get<int>() == 27);     // the read performs the recompute Qt does eagerly
         CHECK(triggered == 2);
 
         property_binding_t kept = target.take_binding();      // the replaced binding
@@ -2558,10 +2547,10 @@ void deref_from_observer() {
 
         // The handle still holds the binding. (Do not also call target.binding(): that copies the
         // closure, and the counter would reach 2.)
-        CHECK(dtor_counter::counter == 0);
+        CHECK(dtor_counter_t::counter == 0);
 
         kept = property_binding_t();
-        CHECK(dtor_counter::counter == 1);
+        CHECK(dtor_counter_t::counter == 1);
     }
 
     source.set_value(any_t(26));
@@ -2571,8 +2560,6 @@ void deref_from_observer() {
 // ---------------------------------------------------------------------------
 // Still out of scope: one design decision (C) and the model limits (D). Each keeps its marker;
 // qpropertyAlias() is a third out-of-scope entry.
-// (dependencyChangeDuringDestruction used to be the fourth entry; it is ported in full above now that
-// object_t emits destroyed().)
 // ---------------------------------------------------------------------------
 
 // ported from tst_qproperty.cpp: inheritQUntypedPropertyData() (line 135)
@@ -2581,15 +2568,15 @@ void inherit_q_untyped_property_data() {
     // Qt asserts (at compile time and run time) that QUntypedPropertyData is a base of a
     // public/private subclass, of QPropertyData<int> and of QProperty<int> (lines 135-167). The
     // assertion exists so the type-erased QUntypedPropertyData* reaches a property's storage (that is
-    // how the interface table and the observer list find it). The rewrite replaced the CRTP storage
-    // with property_t (a handle) plus detail::core; the handle derives from nothing and there is no
-    // QPropertyData equivalent. A three-line empty marker base would satisfy the static_assert but
-    // would be a fake relation (no layout, no dispatch), so the function stays out.
+    // how the interface table and the observer list find it). The port's property_t (a handle) plus
+    // detail::core has no QPropertyData equivalent: the handle derives from nothing, so the marker
+    // base has no relation to satisfy. A three-line empty marker base would satisfy the static_assert
+    // but would be a fake relation (no layout, no dispatch), so the function stays out.
 }
 
 // ported from tst_qproperty.cpp: dependencyChangeDuringDestruction() (line 291)
 void dependency_change_during_destruction() {
-    auto tester = std::make_unique<change_during_dtor_tester>();
+    auto tester = std::make_unique<change_during_dtor_tester_t>();
     property_t iprop{ any_t(42) };
     // Qt: tester->bindableProp().setBinding(Qt::makePropertyBinding(iprop)) — the compat property's
     // bindable interface is its data member, and a property binding is a closure reading the source.
@@ -2611,7 +2598,7 @@ void dependency_change_during_destruction() {
     bool failed = false;
     auto handler = tester->prop_data.on_value_changed([&]() { failed = true; });
 
-    // Positive control (Theme A): the same write while the object is alive DOES reach the handler, so
+    // Positive control: the same write while the object is alive DOES reach the handler, so
     // the Qt assertion below is not vacuous. Qt's eager propagation notifies at the write itself; the
     // port evaluates on read, so the read performs the recompute Qt performs eagerly.
     iprop.set_value(any_t(43));
@@ -2629,7 +2616,7 @@ void dependency_change_during_destruction() {
     CHECK(destroyed_calls == 1);
     CHECK(destroyed_arg == raw);
     CHECK(iprop.value().get<int>() == 12);
-    // Theme A: the round-end flush must not resurrect a handler of the property that died with the
+    // The round-end flush must not resurrect a handler of the property that died with the
     // object (Qt's clearBindingStorage() has already dropped it in ~QObject; here the member's core
     // dies before ~object_t runs).
     flush_bindings();

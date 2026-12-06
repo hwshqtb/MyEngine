@@ -51,7 +51,7 @@ namespace hwshqtb::metaobject {
         /// @param type The type reflection (the class itself, not a member).
         /// @return The identifiers of its enclosing classes and namespaces, outermost first, joined by
         ///         "::" and ending with the type's own identifier. A type in the global namespace
-        ///         answers just its identifier, so a global-namespace class keys exactly as before.
+        ///         answers just its identifier, so it keys on its bare name.
         /// @note The registry keys on this and a constructor signature starts with it: a bare
         ///       identifier is not unique across namespaces.
         consteval std::string qualified_name_of(std::meta::info type) {
@@ -323,6 +323,30 @@ namespace hwshqtb::metaobject {
                 return pos;
             }
         };
+
+        /// @brief Look @p key up in @p table and verify the stored key at the answered slot.
+        /// @tparam Entry The row type the table's slots index into.
+        /// @tparam KeyOf Callable as `std::string_view(const Entry&)` returning a row's stored key.
+        /// @param table The class's own key -> slot table.
+        /// @param entries The class's own entry table (the table the slots index into).
+        /// @param key The key to look for.
+        /// @param key_of Extracts the stored key of one entry.
+        /// @return The local slot when the stored key equals @p key; hashtable_t::npos otherwise.
+        /// @note A hash HIT is not a match: the perfect hash can map a missing key onto an occupied
+        ///       slot, so the stored key is compared after the lookup. This is the ONE guard every
+        ///       table query in the library uses; a query must not re-spell it.
+        template <typename Entry, typename KeyOf>
+        constexpr std::uint64_t verified_lookup(const hashtable_t& table,
+                                                std::span<const Entry> entries,
+                                                std::string_view key,
+                                                KeyOf key_of) noexcept {
+            const std::uint64_t slot = table.find(key);
+            if (slot == hashtable_t::npos || slot >= entries.size()) {
+                return hashtable_t::npos;
+            }
+            return key_of(entries[static_cast<std::size_t>(slot)]) == key ? slot
+                                                                          : hashtable_t::npos;
+        }
 
         /// @brief Whether @p T carries a [[= make_interface("...")]] annotation, i.e. is an
         ///        interface type.
@@ -731,7 +755,7 @@ namespace hwshqtb::metaobject {
             // The block is guarded by the presence of the column, NOT duplicated per row type: a
             // constructor_info_t has no `qualifier` member at all (a constructor cannot be
             // cv/ref-qualified), so for that column the block is skipped whole and the cvref question
-            // imposes nothing — which is exactly what a None-qualified row used to make it do.
+            // imposes nothing — which is the same answer a None-qualified row gives.
             // It is skipped for a receiver-less row (a static member function) for a different
             // reason: there is no implicit object to describe, so the call's object_qualifier must not
             // be able to refuse it. has_receiver() is that fact; the column guard alone would not
@@ -1049,16 +1073,14 @@ namespace hwshqtb::metaobject {
         /// @brief Find a method or signal by its normalised signature in THIS table.
         /// @param signature The normalised signature, e.g. "f(int)" plus the cvref suffix.
         /// @return The row's slot; index_npos when this table holds no such key.
-        /// @note The guard is invoke()'s, copied: a hash hit alone is not a match, because the chd
-        ///       table can answer a wrong slot for a key it does not hold, so the stored signature
-        ///       column is compared before the slot is answered.
+        /// @note The same stored-key guard as every table query: a hash hit alone is not a match.
         [[nodiscard]] constexpr std::size_t find_method(std::string_view signature) const noexcept {
-            const std::uint64_t slot = method_hashtable.find(signature);
-            if (slot == static_cast<std::uint64_t>(-1)
-                || signature != method_infos.to_span()[static_cast<std::size_t>(slot)].signature) {
-                return index_npos;
-            }
-            return static_cast<std::size_t>(slot);
+            const std::uint64_t slot = detail::verified_lookup(
+                method_hashtable, method_infos.to_span(), signature,
+                [](const detail::method_info_t& row) noexcept {
+                    return std::string_view(row.signature);
+                });
+            return slot == detail::hashtable_t::npos ? index_npos : static_cast<std::size_t>(slot);
         }
 
         /// @brief The number of constructor rows in this table.
@@ -1081,12 +1103,12 @@ namespace hwshqtb::metaobject {
         /// @note A key namespace of its own: a constructor key is never looked up in method_hashtable.
         /// @note The same stored-key guard as find_method(): a hash hit alone is not a match.
         [[nodiscard]] constexpr std::size_t find_constructor(std::string_view signature) const noexcept {
-            const std::uint64_t slot = constructor_hashtable.find(signature);
-            if (slot == static_cast<std::uint64_t>(-1)
-                || signature != constructor_infos.to_span()[static_cast<std::size_t>(slot)].signature) {
-                return index_npos;
-            }
-            return static_cast<std::size_t>(slot);
+            const std::uint64_t slot = detail::verified_lookup(
+                constructor_hashtable, constructor_infos.to_span(), signature,
+                [](const detail::constructor_info_t& row) noexcept {
+                    return std::string_view(row.signature);
+                });
+            return slot == detail::hashtable_t::npos ? index_npos : static_cast<std::size_t>(slot);
         }
 
         /// @brief The number of property rows in this table.
@@ -1108,12 +1130,12 @@ namespace hwshqtb::metaobject {
         /// @return The row's slot; index_npos when this table holds no such key.
         /// @note The same stored-key guard as find_method(): a hash hit alone is not a match.
         [[nodiscard]] constexpr std::size_t find_property(std::string_view prop_name) const noexcept {
-            const std::uint64_t slot = properties_hashtable.find(prop_name);
-            if (slot == static_cast<std::uint64_t>(-1)
-                || prop_name != property_infos.to_span()[static_cast<std::size_t>(slot)].name) {
-                return index_npos;
-            }
-            return static_cast<std::size_t>(slot);
+            const std::uint64_t slot = detail::verified_lookup(
+                properties_hashtable, property_infos.to_span(), prop_name,
+                [](const detail::property_info_t& row) noexcept {
+                    return std::string_view(row.name);
+                });
+            return slot == detail::hashtable_t::npos ? index_npos : static_cast<std::size_t>(slot);
         }
 
         /// @brief The number of enum rows in this table.
@@ -1135,12 +1157,12 @@ namespace hwshqtb::metaobject {
         /// @return The row's slot; index_npos when this table holds no such key.
         /// @note The same stored-key guard as find_method(): a hash hit alone is not a match.
         [[nodiscard]] constexpr std::size_t find_enum(std::string_view enum_name) const noexcept {
-            const std::uint64_t slot = enums_hashtable.find(enum_name);
-            if (slot == static_cast<std::uint64_t>(-1)
-                || enum_name != enum_infos.to_span()[static_cast<std::size_t>(slot)].name) {
-                return index_npos;
-            }
-            return static_cast<std::size_t>(slot);
+            const std::uint64_t slot = detail::verified_lookup(
+                enums_hashtable, enum_infos.to_span(), enum_name,
+                [](const detail::enum_info_t& row) noexcept {
+                    return std::string_view(row.name);
+                });
+            return slot == detail::hashtable_t::npos ? index_npos : static_cast<std::size_t>(slot);
         }
 
         /// @brief The number of class-info rows in this table.
@@ -1162,12 +1184,12 @@ namespace hwshqtb::metaobject {
         /// @return The row's slot; index_npos when this table holds no such key.
         /// @note The same stored-key guard as find_method(): a hash hit alone is not a match.
         [[nodiscard]] constexpr std::size_t find_class_info(std::string_view class_name) const noexcept {
-            const std::uint64_t slot = class_infos_hashtable.find(class_name);
-            if (slot == static_cast<std::uint64_t>(-1)
-                || class_name != class_info_infos.to_span()[static_cast<std::size_t>(slot)].name) {
-                return index_npos;
-            }
-            return static_cast<std::size_t>(slot);
+            const std::uint64_t slot = detail::verified_lookup(
+                class_infos_hashtable, class_info_infos.to_span(), class_name,
+                [](const detail::class_info_t& row) noexcept {
+                    return std::string_view(row.name);
+                });
+            return slot == detail::hashtable_t::npos ? index_npos : static_cast<std::size_t>(slot);
         }
 
         /// @brief The number of interface rows in this table.
@@ -1189,12 +1211,12 @@ namespace hwshqtb::metaobject {
         /// @return The row's slot; index_npos when this table holds no such key.
         /// @note The same stored-key guard as find_method(): a hash hit alone is not a match.
         [[nodiscard]] constexpr std::size_t find_interface(std::string_view iid) const noexcept {
-            const std::uint64_t slot = interfaces_hashtable.find(iid);
-            if (slot == static_cast<std::uint64_t>(-1)
-                || iid != interface_infos.to_span()[static_cast<std::size_t>(slot)].iid) {
-                return index_npos;
-            }
-            return static_cast<std::size_t>(slot);
+            const std::uint64_t slot = detail::verified_lookup(
+                interfaces_hashtable, interface_infos.to_span(), iid,
+                [](const detail::interface_entry_t& row) noexcept {
+                    return std::string_view(row.iid);
+                });
+            return slot == detail::hashtable_t::npos ? index_npos : static_cast<std::size_t>(slot);
         }
 
         /// @name The matchers: "does this row accept these arguments and this object"
@@ -2654,8 +2676,8 @@ namespace hwshqtb::metaobject {
                 // Cheap test first: only an interface base can contribute a row. Then reject the
                 // PARENT: a base that DECLARES meta_object() is linked as the class's meta-object
                 // parent by meta_object_t's consteval constructor, never a row here. A GADGET base
-                // declares no accessor, so it may well carry an interface — it used to be skipped by
-                // the (wrong) static_meta_object test, which lost that row.
+                // declares no accessor, so it may well carry an interface: the test has to be "declares
+                // the meta-object accessor", not "is a meta-object type", or that row is lost.
                 if constexpr (detail::is_interface_type<I>()
                               && !detail::declares_meta_object_accessor<I>()) {
                     const std::string_view iid = interface_iid_of<I>();
@@ -2868,12 +2890,14 @@ namespace hwshqtb::metaobject {
                 // stored, and the stored signature is verified, so the perfect hash cannot map a
                 // non-existent key onto some other slot.
                 auto find_sig_in = [](const meta_info_t& table, const std::string& sig) -> index_t {
-                    const std::uint64_t slot = table.method_hashtable.find(sig);
-                    if (slot == static_cast<std::uint64_t>(-1)
-                        || (std::string_view)table.method_infos.to_span()[static_cast<std::size_t>(slot)].signature != sig) {
-                        return index_npos;
-                    }
-                    return static_cast<index_t>(slot);
+                    const std::uint64_t slot = detail::verified_lookup(
+                        table.method_hashtable, table.method_infos.to_span(),
+                        std::string_view(sig),
+                        [](const detail::method_info_t& row) noexcept {
+                            return std::string_view(row.signature);
+                        });
+                    return slot == detail::hashtable_t::npos ? index_npos
+                                                             : static_cast<index_t>(slot);
                 };
                 auto slot_of_match = [&](std::meta::info fn) -> index_t {
                     if (fn == std::meta::info{}) {

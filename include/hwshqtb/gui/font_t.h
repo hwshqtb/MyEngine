@@ -5,8 +5,6 @@
 /// @brief font_t: a font DESCRIPTION (family + pixel size); font_metrics_t: its resolved metrics
 ///        (the QFont / QFontMetrics split).
 
-#include <array>
-#include <cstdint>
 #include <string_view>
 
 #include "hwshqtb/gui/export.h"
@@ -129,12 +127,6 @@ namespace hwshqtb::gui {
     /// A code point the engine cannot map is drawn as the missing-glyph box (glyph index 0) and still
     /// advances by that engine's advance(0), so unsupported characters keep their cells instead of
     /// vanishing.
-    ///
-    /// @par glyph_rows()
-    /// The legacy row accessor is defined over the BUILT-IN 5x7 table only. It keeps answering for the
-    /// built-in face (which is what the deterministic glyph-shape tests assert) and returns the
-    /// replacement box for everything else; a caller that needs another face's pixels asks its
-    /// font_engine_t::glyph_bitmap().
     class HWSHQTB_GUI_EXPORT font_metrics_t {
     public:
         /// @brief Resolve @p font through the font database and keep its engine.
@@ -189,14 +181,6 @@ namespace hwshqtb::gui {
         /// @note This runs the real text layout: the answer is exactly what painter_t::draw_text() lays
         ///       out, so metrics and painting cannot disagree.
         extent_t text_extent(std::string_view text) const;
-
-        /// @brief The seven row bytes of one code point of the BUILT-IN face.
-        /// @param codepoint The code point; out-of-coverage values give the replacement box.
-        /// @return Seven row bytes, top row first, bit 4 = leftmost column.
-        /// @note Only meaningful for the built-in face (family "hwshqtb-mono-5x7"): it reads that
-        ///       table, not the resolved engine, and every other face answers the replacement box.
-        /// @note noexcept.
-        std::array<std::uint8_t, font_t::glyph_height()> glyph_rows(int codepoint) const noexcept;
 
     private:
         /// @brief The description these metrics were resolved from.

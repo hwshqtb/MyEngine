@@ -15,7 +15,7 @@ namespace hwshqtb::ui {
     radio_group_t::~radio_group_t() {
         // The buttons outlive the group: clear their back pointer, so none keeps a dangling group.
         for (radio_button_t* const button : _buttons) {
-            if (button != nullptr && button->_group == this) {
+            if (button->_group == this) {
                 button->_group = nullptr;
             }
         }
@@ -52,7 +52,7 @@ namespace hwshqtb::ui {
 
     radio_button_t* radio_group_t::checked_button() const {
         for (radio_button_t* const button : _buttons) {
-            if (button != nullptr && button->_checked) {
+            if (button->_checked) {
                 return button;
             }
         }

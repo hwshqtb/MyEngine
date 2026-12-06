@@ -7,7 +7,7 @@
 
 #include <hwshqtb/metaobject/basic_def.h>
 #include <hwshqtb/metaobject/core_application.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/macros.h>
 #include <hwshqtb/metaobject/meta_info_t.h>
 #include <hwshqtb/metaobject/meta_method_t.h>
@@ -276,7 +276,7 @@ int main(int argc, char** argv) {
                          connection_type_flag::QUEUED).is_valid());
     cref.changed(11);
     CHECK(queued_listener.hits == 0);                  // queued: not dispatched yet
-    event_dispatcher::instance().send_posted_events();
+    event_dispatcher_t::instance().send_posted_events();
     CHECK(queued_listener.hits == 1);
     CHECK(queued_listener.last == 11);
 

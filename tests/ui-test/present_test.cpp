@@ -66,12 +66,12 @@
 #include "hwshqtb/gui/region_t.h"
 #include "hwshqtb/metaobject/any_t.h"
 #include "hwshqtb/metaobject/core_application.h"
-#include "hwshqtb/metaobject/event_dispatcher.h"
+#include "hwshqtb/metaobject/event_dispatcher_t.h"
 #include "hwshqtb/ui/item_model_t.h"
 #include "hwshqtb/ui/list_view_t.h"
 #include "hwshqtb/ui/scroll_view_t.h"
 #include "hwshqtb/ui/widget_t.h"
-#include "hwshqtb/ui/widget_window_t.h"
+#include "hwshqtb/ui/widget_world_t.h"
 
 using namespace hwshqtb::gui;
 using namespace hwshqtb::metaobject;
@@ -432,9 +432,9 @@ private:
 /// The host, with the tree's scroll request observed: the host still does its own work and the mirror
 /// surface replays the same pixel move. Overriding the host's event function replaces the old trick of
 /// REPLACING its scroll sink — the request channel is one object, so an observer forwards instead.
-class mirroring_host_t final: public widget_window_t {
+class mirroring_host_t final: public widget_world_t {
 public:
-    explicit mirroring_host_t(::hwshqtb::gui::window_t& window): widget_window_t(window) { }
+    explicit mirroring_host_t(::hwshqtb::gui::window_t& window): widget_world_t(window) { }
 
     /// @brief The mirror that replays the pixel move; not owned, null until adopt().
     pixels_t* surface = nullptr;
@@ -444,13 +444,13 @@ public:
             const auto* const scroll = static_cast<const scroll_event_t*>(request);
             // The host does the real work first (the window scrolls, the tree's record moves, the exposed
             // band is damaged and a frame is requested), then the mirror replays the same pixel move.
-            const bool handled = widget_window_t::event(request);
+            const bool handled = widget_world_t::event(request);
             if (surface != nullptr) {
                 surface->shift(scroll->area(), scroll->dx(), scroll->dy());
             }
             return handled;
         }
-        return widget_window_t::event(request);
+        return widget_world_t::event(request);
     }
 };
 
@@ -521,7 +521,9 @@ public:
 protected:
     void paint_event(paint_event_t* event) override {
         painter_t& painter = event->painter();
-        host.render(painter); // the real frame pass: the path under test
+        if (widget_t* const root = host.root_widget(); root != nullptr) {
+            paint_tree(*root, painter, region_t{ painter.clip_rect() }); // the real frame pass: the path under test
+        }
         const rect_t area = painter.clip_rect().intersected(rect_t{ point_t{}, size() });
         if (area.isEmpty() || _root == nullptr) {
             return;
@@ -540,21 +542,21 @@ protected:
         }
         mirror.set_clip(area);
         mirror.clear(area, color_t::white_color());
-        _root->render(mirror);
+        paint_tree(*_root, mirror, region_t{ mirror.clip_rect() });
         mirror.end();
         surface.copy_rect(pass, area);
     }
 
-    void interact_event(interact_event_t* event) override {
-        host.interact(event->step());
+    void input_step(const interaction_t& step) override {
+        host.dispatch_input(step);
     }
 
-    void focus_out_event(focus_out_event_t*) override {
-        host.focus_lost();
+    void focus_out_event(focus_out_event_t* event) override {
+        (void)::hwshqtb::metaobject::core_application::send_event(&host, event);
     }
 
-    void leave_event(leave_event_t*) override {
-        host.pointer_left();
+    void leave_event(leave_event_t* event) override {
+        (void)::hwshqtb::metaobject::core_application::send_event(&host, event);
     }
 
 private:
@@ -608,7 +610,7 @@ pixels_t full_repaint(widget_t& root, extent_t size) {
         return reference;
     }
     painter.clear(color_t::white_color());
-    root.render(painter);
+    paint_tree(root, painter, region_t{ painter.clip_rect() });
     painter.end();
     reference.copy_rect(image, rect_t{ point_t{}, size });
     return reference;
@@ -627,7 +629,7 @@ int settle(window_t& window, int& painted, int maximum_phases = 64) {
     int phases = 0;
     for (; phases < maximum_phases; ++phases) {
         const bool dispatched =
-            event_dispatcher::instance().process_phase(process_events_type_flag::ALL_EVENTS, phase);
+            event_dispatcher_t::instance().process_phase(process_events_type_flag::ALL_EVENTS, phase);
         if (!dispatched) {
             break;
         }
@@ -687,8 +689,11 @@ namespace {
     int row_under_pointer(const list_view_t& list, point_t window_point) {
         const point_t local = window_point - list.map_to_global(point_t{});
         int viewport_width = list.rect().width();
-        const item_t* const bar = list.item_count() > 0 ? list.item_at_index(0) : nullptr;
-        if (bar != nullptr && bar->is_visible()) {
+        const item_t* const bar_item = list.item_count() > 0 ? list.item_at_index(0) : nullptr;
+        const item2d_t* const bar = bar_item != nullptr && bar_item->is_item2d()
+            ? static_cast<const item2d_t*>(bar_item)
+            : nullptr;
+        if (bar != nullptr && bar->visible()) {
             viewport_width = std::max(0, bar->geometry().x());
         }
         if (local.x() < 0 || local.x() >= viewport_width || local.y() < 0
@@ -925,7 +930,7 @@ int main(int argc, char** argv) {
         }
         // ---- (3) a wheel burst on a scroll_view_t in ONE frame ----
         // The wheel is the real input path: SDL event -> window_t's filter -> input_state_t ->
-        // widget_window_t's router filter -> input_router_t -> scroll_view_t::interact -> the
+        // widget_world_t's step filter -> world_t::dispatch_input -> scroll_view_t's input -> the
         // container's fast path (widget_t::notify_scroll -> the window's scroll sink). Several ticks
         // arrive before the frame paints, which is what a fast scroll does. The damage of one step is
         // NOT enough then: the next shift drags the band the previous one exposed further into the

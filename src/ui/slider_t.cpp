@@ -6,8 +6,8 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <utility>
 
+#include "detail/range_control.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/metaobject/register_object.h"
 #include "hwshqtb/ui/style_t.h"
@@ -24,17 +24,11 @@ namespace hwshqtb::ui {
     }
 
     void slider_t::set_range(int minimum, int maximum) {
-        if (maximum < minimum) {
-            std::swap(minimum, maximum);
+        if (!detail::set_range(_minimum, _maximum, _value, minimum, maximum)) {
+            return;
         }
-        _minimum = minimum;
-        _maximum = maximum;
-        const int clamped = std::clamp(_value, _minimum, _maximum);
-        if (clamped != _value) {
-            _value = clamped;
-            update(); // the handle moved: the frame has to repaint it
-            value_changed(_value); // the value moved: a state notification, not a User event
-        }
+        update(); // the handle moved: the frame has to repaint it
+        value_changed(_value); // the clamp moved the stored value: state notification
     }
 
     int slider_t::minimum() const {
@@ -46,13 +40,11 @@ namespace hwshqtb::ui {
     }
 
     void slider_t::set_value(int value) {
-        const int clamped = std::clamp(value, _minimum, _maximum);
-        if (clamped == _value) {
+        if (!detail::set_value(_minimum, _maximum, _value, value)) {
             return;
         }
-        _value = clamped;
         update(); // the handle is drawn content: the frame has to repaint it
-        value_changed(_value); // state notification: the User event stays the user's own action
+        value_changed(_value); // state notification: the value change is the whole announcement
     }
 
     int slider_t::value() const {
@@ -60,7 +52,7 @@ namespace hwshqtb::ui {
     }
 
     void slider_t::set_single_step(int step) {
-        _single_step = std::max(0, step);
+        detail::set_step(_single_step, step);
     }
 
     int slider_t::single_step() const {
@@ -68,7 +60,7 @@ namespace hwshqtb::ui {
     }
 
     void slider_t::set_page_step(int step) {
-        _page_step = std::max(0, step);
+        detail::set_step(_page_step, step);
     }
 
     int slider_t::page_step() const {
@@ -76,10 +68,9 @@ namespace hwshqtb::ui {
     }
 
     void slider_t::set_orientation(orientation_enum orientation) {
-        if (_orientation == orientation) {
+        if (!detail::set_orientation(_orientation, orientation)) {
             return;
         }
-        _orientation = orientation;
         update(); // the groove changes axis: the frame has to repaint it
     }
 
@@ -87,31 +78,18 @@ namespace hwshqtb::ui {
         return _orientation;
     }
 
-    bool slider_t::value_changed() const {
-        return _value_changed;
-    }
-
     ::hwshqtb::gui::extent_t slider_t::size_hint() const {
         const style_t& style = default_style();
         const int length = style.pixel_metric(pixel_metric_enum::SLIDER_LENGTH);
         const int cross = std::max(style.pixel_metric(pixel_metric_enum::SLIDER_HANDLE_SIZE),
                                    style.pixel_metric(pixel_metric_enum::SLIDER_GROOVE_THICKNESS));
-        return _orientation == orientation_enum::HORIZONTAL ? ::hwshqtb::gui::extent_t{ length, cross }
-                                                                   : ::hwshqtb::gui::extent_t{ cross, length };
+        return detail::oriented_extent(_orientation, length, cross);
     }
 
     ::hwshqtb::gui::rect_t slider_t::groove_rect() const {
-        const style_t& style = default_style();
-        const ::hwshqtb::gui::rect_t bounds = rect();
-        const int thickness = style.pixel_metric(pixel_metric_enum::SLIDER_GROOVE_THICKNESS);
-        if (_orientation == orientation_enum::HORIZONTAL) {
-            const int height = std::min(bounds.height(), thickness);
-            return ::hwshqtb::gui::rect_t{ bounds.x(), bounds.y() + (bounds.height() - height) / 2,
-                                           bounds.width(), height };
-        }
-        const int width = std::min(bounds.width(), thickness);
-        return ::hwshqtb::gui::rect_t{ bounds.x() + (bounds.width() - width) / 2, bounds.y(), width,
-                                       bounds.height() };
+        return detail::centred_groove_rect(
+            rect(), default_style().pixel_metric(pixel_metric_enum::SLIDER_GROOVE_THICKNESS),
+            _orientation);
     }
 
     ::hwshqtb::gui::rect_t slider_t::handle_rect() const {
@@ -169,102 +147,75 @@ namespace hwshqtb::ui {
         return _minimum + static_cast<int>(mapped);
     }
 
-    void slider_t::set_value_from_user(int value) {
-        const int clamped = std::clamp(value, _minimum, _maximum);
-        if (clamped == _value) {
-            return;
-        }
-        _value = clamped;
-        _value_changed = true;
-        update(); // the handle is drawn content: the frame has to repaint it
-        value_changed(_value);
-    }
+    void slider_t::device_event(::hwshqtb::gui::device_event_t* event) {
+        const ::hwshqtb::gui::pointer_t& pointer = event->pointer();
+        const bool inside = rect().contains(pointer.position);
+        const detail::drag_step_t step = detail::begin_drag_step(
+            enabled(), inside, _hovered, _dragging, _down);
 
-    bool slider_t::interact(const ::hwshqtb::gui::interaction_t& in) {
-        const bool was_hovered = _hovered;
-        const bool was_dragging = _dragging;
-        // value_changed is a PER-FRAME result: it is cleared by the next frame that drives the control.
-        _value_changed = false;
-        _hovered = in.hovered;
-
-        if (!is_enabled()) {
-            _dragging = false;
-            if (_hovered != was_hovered || _dragging != was_dragging) {
+        if (step.disabled) {
+            if (detail::end_drag_step(step, false, false, false, _hovered, _dragging, _down)) {
                 update(); // the appearance changed: record what has to be repainted
             }
-            return false;
+            return;
         }
 
         bool consumed = false;
-        if (in.key != 0) {
-            if (has_focus()) {
-                int target = _value;
-                bool handled = true;
-                if (in.key == ::hwshqtb::gui::interaction_t::left_key
-                    || in.key == ::hwshqtb::gui::interaction_t::down_key) {
-                    target -= _single_step;
-                }
-                else if (in.key == ::hwshqtb::gui::interaction_t::right_key
-                         || in.key == ::hwshqtb::gui::interaction_t::up_key) {
-                    target += _single_step;
-                }
-                else if (in.key == ::hwshqtb::gui::interaction_t::page_down_key) {
-                    target -= _page_step;
-                }
-                else if (in.key == ::hwshqtb::gui::interaction_t::page_up_key) {
-                    target += _page_step;
-                }
-                else if (in.key == ::hwshqtb::gui::interaction_t::home_key) {
-                    target = _minimum;
-                }
-                else if (in.key == ::hwshqtb::gui::interaction_t::end_key) {
-                    target = _maximum;
-                }
-                else {
-                    handled = false;
-                }
-                if (handled) {
-                    consumed = true; // the slider owns all of these keys, change or not
-                    if (in.key_pressed) {
-                        set_value_from_user(target);
-                    }
-                }
+        if (pointer.pressed && inside) {
+            _dragging = true;
+            consumed = true;
+            slider_pressed();
+            set_value(value_from_position(pointer.position));
+        }
+        if (_dragging) {
+            consumed = true; // keep the drag while it is held, even away from the groove
+            const bool left_held = (pointer.buttons & ::hwshqtb::gui::mouse_button_flag::LEFT)
+                != ::hwshqtb::gui::mouse_button_flag::NONE;
+            if (left_held) {
+                set_value(value_from_position(pointer.position));
             }
         }
-        else {
-            if (in.mouse_pressed && in.hovered) {
-                _dragging = true;
-                consumed = true;
-                slider_pressed();
-                set_value_from_user(value_from_position(in.mouse));
-            }
-            if (_dragging) {
-                consumed = true; // keep the drag while it is held, even away from the groove
-                if (in.mouse_down) {
-                    set_value_from_user(value_from_position(in.mouse));
-                }
-            }
-            if (in.mouse_released && _dragging) {
-                _dragging = false;
-                consumed = true;
-                set_value_from_user(value_from_position(in.mouse));
-                slider_released();
-            }
+        if (pointer.released && _dragging) {
+            _dragging = false;
+            consumed = true;
+            set_value(value_from_position(pointer.position));
+            slider_released();
         }
-        if (_hovered != was_hovered || _dragging != was_dragging) {
+        if (detail::end_drag_step(step, pointer.pressed, pointer.released, pointer.pressed && consumed,
+                                  _hovered, _dragging, _down)) {
             update(); // hover/press feedback lives in the pixels: repaint this control
         }
-        return consumed;
+        if (consumed) {
+            event->accept();
+        }
+    }
+
+    void slider_t::input_event(::hwshqtb::gui::input_event_t* event) {
+        const ::hwshqtb::gui::input_t& in = event->input();
+
+        if (!enabled() || !focused()) {
+            return;
+        }
+
+        int target = _value;
+        if (!detail::keyboard_target(in.key, _value, _minimum, _maximum, _single_step, _page_step,
+                                     true, target)) {
+            return;
+        }
+        event->accept(); // the slider owns all of these keys, change or not
+        if (in.key_pressed) {
+            set_value(target);
+        }
     }
 
     void slider_t::paint_event(paint_event_t* event) {
         ::hwshqtb::gui::painter_t& painter = event->painter();
         const style_t& style = default_style();
         control_state_t state;
-        state.enabled = is_enabled();
-        state.hovered = is_hovered();
-        state.pressed = is_pressed(::hwshqtb::gui::mouse_button_enum::LEFT);
-        state.focused = has_focus();
+        state.enabled = enabled();
+        state.hovered = hovered();
+        state.pressed = _down;
+        state.focused = focused();
         style.draw_control(control_element_enum::SLIDER_GROOVE, painter, groove_rect(), state);
         const ::hwshqtb::gui::rect_t handle = handle_rect();
         if (!handle.isEmpty()) {

@@ -5,7 +5,7 @@
 //     column_left(), and the out-of-range answers of both accessors;
 //  2. cell virtualisation: a 1,000-row x 6-column model has data() asked only for the cells inside
 //     the viewport, at the top and at the bottom of the range (counted);
-//  3. column virtualisation: after scrolling to the right end the left columns are no longer asked
+//  3. column virtualisation: after scrolling to the right end the left columns are not asked
 //     and the visible ones are (counted), for the cells AND for the header titles;
 //  4. the header strip: the titles come from header_data(), they move with the horizontal offset and
 //     they do NOT move with the vertical one (the band is compared pixel for pixel);
@@ -36,13 +36,14 @@
 #include "hwshqtb/gui/region_t.h"
 #include "hwshqtb/metaobject/any_t.h"
 #include "hwshqtb/ui/abstract_item_view_t.h"
-#include "hwshqtb/ui/input_router_t.h"
+#include "hwshqtb/ui/world_t.h"
 #include "hwshqtb/ui/item_model_t.h"
 #include "hwshqtb/ui/list_view_t.h"
 #include "hwshqtb/ui/scroll_bar_t.h"
 #include "hwshqtb/ui/style_t.h"
 #include "hwshqtb/ui/table_view_t.h"
 #include "hwshqtb/ui/widget_t.h"
+#include "step_dispatch_test.h"
 
 using namespace hwshqtb::gui;
 using namespace hwshqtb::metaobject;
@@ -151,9 +152,8 @@ private:
 interaction_t press(point_t local, std::uint32_t modifiers = 0) {
     interaction_t in;
     in.mouse = local;
-    in.mouse_down = true;
+    in.buttons = mouse_button_flag::LEFT;
     in.mouse_pressed = true;
-    in.hovered = true;
     in.modifiers = modifiers;
     return in;
 }
@@ -162,7 +162,6 @@ interaction_t release(point_t local, bool inside) {
     interaction_t in;
     in.mouse = local;
     in.mouse_released = true;
-    in.hovered = inside;
     return in;
 }
 
@@ -170,7 +169,6 @@ interaction_t wheel_at(point_t local, point_t ticks) {
     interaction_t in;
     in.mouse = local;
     in.wheel = ticks;
-    in.hovered = true;
     return in;
 }
 
@@ -198,7 +196,7 @@ void paint_into(abstract_item_view_t& view, image_t& image) {
     painter_t painter{ image };
     painter.begin();
     painter.clear(color_t::white_color());
-    view.render(painter);
+    paint_tree(view, painter, region_t{ painter.clip_rect() });
     painter.end();
 }
 
@@ -328,7 +326,7 @@ void test_columns() {
     // and its range is exactly content width minus viewport width.
     scroll_bar_t* const horizontal = bar_of(view, orientation_enum::HORIZONTAL);
     CHECK(horizontal != nullptr);
-    CHECK(horizontal->is_visible());
+    CHECK(horizontal->visible());
     const int thickness = style.pixel_metric(pixel_metric_enum::SCROLL_BAR_THICKNESS);
     CHECK(horizontal->maximum() == 360 - (240 - thickness));
     CHECK(horizontal->page_step() == 240 - thickness);
@@ -355,8 +353,8 @@ void test_cell_virtualisation() {
     scroll_bar_t* const horizontal = bar_of(view, orientation_enum::HORIZONTAL);
     CHECK(vertical != nullptr);
     CHECK(horizontal != nullptr);
-    CHECK(vertical->is_visible());
-    CHECK(horizontal->is_visible());
+    CHECK(vertical->visible());
+    CHECK(horizontal->visible());
     // The vertical bar spans the whole right edge (the corner belongs to it) but its PAGE is the row
     // area under the header only.
     CHECK(vertical->geometry() == (rect_t{ 226, 0, 14, 166 }));
@@ -393,14 +391,14 @@ void test_cell_virtualisation() {
 }
 
 void test_column_virtualisation() {
-    std::printf("(3) column virtualisation: the columns scrolled out are no longer asked\n");
+    std::printf("(3) column virtualisation: the columns scrolled out are not asked\n");
     probe_table_model_t model{ 1000, 6 };
     table_view_t view;
     view.set_geometry(rect_t{ 0, 0, 240, 180 });
     view.set_model(&model);
     scroll_bar_t* const horizontal = bar_of(view, orientation_enum::HORIZONTAL);
     CHECK(horizontal != nullptr);
-    CHECK(horizontal->is_visible());
+    CHECK(horizontal->visible());
 
     horizontal->set_value(horizontal->maximum());
     CHECK(view.scroll_offset().x() == 480 - 226);
@@ -539,7 +537,7 @@ void test_hit_test() {
     CHECK(view.content_width() == 200); // 200 < 240: no horizontal bar
     scroll_bar_t* const horizontal = bar_of(view, orientation_enum::HORIZONTAL);
     CHECK(horizontal != nullptr);
-    CHECK(!horizontal->is_visible());
+    CHECK(!horizontal->visible());
 
     // The viewport is 226 wide (the vertical bar) and starts at y = 18 (the header).
     CHECK(view.column_at(point_t{ 0, 20 }) == 0);
@@ -567,36 +565,36 @@ void test_hit_test() {
     });
     view.connect("cell_activated(int,int) const", [&cell_activations]() { ++cell_activations; });
 
-    CHECK(view.interact(press(point_t{ 130, 50 }))); // row 1, column 1
+    CHECK(dispatch_step(view, press(point_t{ 130, 50 }))); // row 1, column 1
     CHECK(view.current_row() == 1);
     CHECK(view.current_column() == 1);
     CHECK(view.selected_rows() == (std::vector<int>{ 1 }));
-    CHECK(view.interact(release(point_t{ 130, 50 }, true)));
+    CHECK(dispatch_step(view, release(point_t{ 130, 50 }, true)));
     CHECK(row_activations == 1);
     CHECK(activated_row == 1);
     CHECK(cell_activations == 0); // a click does not activate a cell: Return does
 
-    CHECK(view.interact(press(point_t{ 170, 80 }))); // row 2, column 2
+    CHECK(dispatch_step(view, press(point_t{ 170, 80 }))); // row 2, column 2
     CHECK(view.current_row() == 2);
     CHECK(view.current_column() == 2);
-    CHECK(view.interact(release(point_t{ 170, 80 }, true)));
+    CHECK(dispatch_step(view, release(point_t{ 170, 80 }, true)));
     CHECK(row_activations == 2);
 
     // A press on the header is consumed and changes neither the cell nor the selection. It takes no
     // pointer capture, so the release that follows is not claimed by the table either.
-    CHECK(view.interact(press(point_t{ 130, 5 })));
+    CHECK(dispatch_step(view, press(point_t{ 130, 5 })));
     CHECK(view.current_row() == 2);
     CHECK(view.current_column() == 2);
     CHECK(view.selected_rows() == (std::vector<int>{ 2 }));
-    CHECK(!view.interact(release(point_t{ 130, 5 }, true)));
+    CHECK(!dispatch_step(view, release(point_t{ 130, 5 }, true)));
     CHECK(view.current_row() == 2);
     CHECK(view.current_column() == 2);
 
     // A press right of the last column still selects its row but has no column.
-    CHECK(view.interact(press(point_t{ 210, 80 })));
+    CHECK(dispatch_step(view, press(point_t{ 210, 80 })));
     CHECK(view.current_row() == 2);
     CHECK(view.current_column() == -1);
-    CHECK(view.interact(release(point_t{ 210, 80 }, true)));
+    CHECK(dispatch_step(view, release(point_t{ 210, 80 }, true)));
 
     // A press below the last row clears the cell and the selection.
     probe_table_model_t short_model{ 3, 3 };
@@ -606,7 +604,7 @@ void test_hit_test() {
     short_view.set_current_cell(1, 2);
     CHECK(short_view.current_row() == 1);
     CHECK(short_view.current_column() == 2);
-    CHECK(short_view.interact(press(point_t{ 10, 140 }))); // past the third row (18 + 90)
+    CHECK(dispatch_step(short_view, press(point_t{ 10, 140 }))); // past the third row (18 + 90)
     CHECK(short_view.current_row() == -1);
     CHECK(short_view.current_column() == -1);
     CHECK(short_view.selected_rows().empty());
@@ -615,15 +613,16 @@ void test_hit_test() {
 void test_keyboard() {
     std::printf("(6) the keyboard: Left/Right columns, Enter cell activation, rows unchanged\n");
     probe_table_model_t model{ 100, 3 };
-    table_view_t view;
+    table_view_t& view = *new table_view_t;
     view.set_geometry(rect_t{ 0, 0, 240, 180 });
     view.set_column_width(0, 100);
     view.set_column_width(1, 60);
     view.set_column_width(2, 40);
     view.set_model(&model);
-    input_router_t router{ view };
-    router.set_focus(&view);
-    CHECK(view.has_focus());
+    world_t world;
+    world.add_item(&view);
+    world.set_focus(&view);
+    CHECK(view.focused());
 
     int cell_activations = 0;
     int activated_row = -1;
@@ -638,40 +637,40 @@ void test_keyboard() {
     view.connect("row_activated(int) const", [&row_activations]() { ++row_activations; });
 
     // The row navigation is the base's: Down makes row 0 current and leaves the column alone.
-    CHECK(router.dispatch(key_step(interaction_t::down_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::down_key)));
     CHECK(view.current_row() == 0);
     CHECK(view.current_column() == -1);
 
     // Right establishes the first column, then walks right and clamps at the last one.
-    CHECK(router.dispatch(key_step(interaction_t::right_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::right_key)));
     CHECK(view.current_row() == 0);
     CHECK(view.current_column() == 0);
-    CHECK(router.dispatch(key_step(interaction_t::right_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::right_key)));
     CHECK(view.current_column() == 1);
-    CHECK(router.dispatch(key_step(interaction_t::right_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::right_key)));
     CHECK(view.current_column() == 2);
-    CHECK(router.dispatch(key_step(interaction_t::right_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::right_key)));
     CHECK(view.current_column() == 2);
-    CHECK(router.dispatch(key_step(interaction_t::left_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::left_key)));
     CHECK(view.current_column() == 1);
 
     // The base's row keys keep working and keep the column.
-    CHECK(router.dispatch(key_step(interaction_t::down_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::down_key)));
     CHECK(view.current_row() == 1);
     CHECK(view.current_column() == 1);
-    CHECK(router.dispatch(key_step(interaction_t::end_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::end_key)));
     CHECK(view.current_row() == 99);
     CHECK(view.current_column() == 1);
-    CHECK(router.dispatch(key_step(interaction_t::home_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::home_key)));
     CHECK(view.current_row() == 0);
     CHECK(view.current_column() == 1);
-    CHECK(router.dispatch(key_step(interaction_t::page_down_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::page_down_key)));
     CHECK(view.current_row() < 99);
     CHECK(view.current_column() == 1);
 
     // Return activates the CELL; the inherited row activation stays silent.
     const int current_row = view.current_row();
-    CHECK(router.dispatch(key_step(interaction_t::return_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::return_key)));
     CHECK(cell_activations == 1);
     CHECK(activated_row == current_row);
     CHECK(activated_column == 1);
@@ -679,7 +678,7 @@ void test_keyboard() {
 
     // Left at the first column stays there.
     view.set_current_cell(0, 0);
-    CHECK(router.dispatch(key_step(interaction_t::left_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::left_key)));
     CHECK(view.current_row() == 0);
     CHECK(view.current_column() == 0);
 
@@ -689,28 +688,29 @@ void test_keyboard() {
     CHECK(view.current_column() == -1);
     // No current cell: Return activates nothing but is still the table's key.
     cell_activations = 0;
-    CHECK(router.dispatch(key_step(interaction_t::return_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::return_key)));
     CHECK(cell_activations == 0);
     // ... and an arrow establishes (0, 0).
-    CHECK(router.dispatch(key_step(interaction_t::right_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::right_key)));
     CHECK(view.current_row() == 0);
     CHECK(view.current_column() == 0);
 
     // A model with no rows offers no cell to move to: the arrows are not consumed.
     probe_table_model_t empty{ 0, 3 };
-    table_view_t empty_view;
+    table_view_t& empty_view = *new table_view_t;
     empty_view.set_geometry(rect_t{ 0, 0, 240, 180 });
     empty_view.set_model(&empty);
-    input_router_t empty_router{ empty_view };
-    empty_router.set_focus(&empty_view);
-    CHECK(!empty_router.dispatch(key_step(interaction_t::right_key)));
+    world_t empty_world;
+    empty_world.add_item(&empty_view);
+    empty_world.set_focus(&empty_view);
+    CHECK(!empty_world.dispatch_input(key_step(interaction_t::right_key)));
     CHECK(empty_view.current_row() == -1);
     CHECK(empty_view.current_column() == -1);
 
     // A key step without the focus is not the table's.
-    view.clear_focus();
-    CHECK(!view.has_focus());
-    CHECK(!router.dispatch(key_step(interaction_t::right_key)));
+    view.set_focused(false);
+    CHECK(!view.focused());
+    CHECK(!world.dispatch_input(key_step(interaction_t::right_key)));
 }
 
 void test_horizontal_scroll() {
@@ -731,7 +731,7 @@ void test_horizontal_scroll() {
     const scroll_bar_t* const vertical = bar_of(view, orientation_enum::VERTICAL);
     CHECK(horizontal != nullptr);
     CHECK(vertical != nullptr);
-    CHECK(horizontal->is_visible()); // 480 > 240
+    CHECK(horizontal->visible()); // 480 > 240
     CHECK(horizontal->geometry() == (rect_t{ 0, 180 - thickness, 226, 14 }));
     CHECK(horizontal->minimum() == 0);
     CHECK(horizontal->maximum() == 480 - 226);
@@ -742,15 +742,15 @@ void test_horizontal_scroll() {
     CHECK(vertical->maximum() == 50 * 30 - (180 - header - thickness));
 
     // The wheel scrolls the horizontal axis by the style step.
-    CHECK(view.interact(wheel_at(point_t{ 10, 100 }, point_t{ 1, 0 })));
+    CHECK(dispatch_step(view, wheel_at(point_t{ 10, 100 }, point_t{ 1, 0 })));
     CHECK(view.scroll_offset().x() == step);
     CHECK(horizontal->value() == step);
     // A huge step clamps to the right end; a step past the end changes nothing and is not consumed.
-    CHECK(view.interact(wheel_at(point_t{ 10, 100 }, point_t{ 100, 0 })));
+    CHECK(dispatch_step(view, wheel_at(point_t{ 10, 100 }, point_t{ 100, 0 })));
     CHECK(view.scroll_offset().x() == 480 - 226);
-    CHECK(!view.interact(wheel_at(point_t{ 10, 100 }, point_t{ 1, 0 })));
+    CHECK(!dispatch_step(view, wheel_at(point_t{ 10, 100 }, point_t{ 1, 0 })));
     CHECK(view.scroll_offset().x() == 480 - 226);
-    CHECK(view.interact(wheel_at(point_t{ 10, 100 }, point_t{ -1, 0 })));
+    CHECK(dispatch_step(view, wheel_at(point_t{ 10, 100 }, point_t{ -1, 0 })));
     CHECK(view.scroll_offset().x() == 480 - 226 - step);
 
     // The content really moved: the grid line between columns 3 and 4 (content x == 320) lands at
@@ -812,7 +812,7 @@ void test_size_hints() {
 }
 
 void test_list_regression() {
-    std::printf("(9) the list regression: no header, no horizontal bar, the old hints\n");
+    std::printf("(9) the list regression: no header, no horizontal bar, the list's hints\n");
     const style_t& style = default_style();
     const int list_min_width = style.pixel_metric(pixel_metric_enum::LIST_VIEW_MIN_WIDTH);
     const int thickness = style.pixel_metric(pixel_metric_enum::SCROLL_BAR_THICKNESS);
@@ -828,9 +828,9 @@ void test_list_regression() {
     CHECK(list.minimum_size_hint() == (extent_t{ list_min_width, 30 + thickness }));
     scroll_bar_t* const horizontal = bar_of(list, orientation_enum::HORIZONTAL);
     CHECK(horizontal != nullptr);
-    CHECK(!horizontal->is_visible());
+    CHECK(!horizontal->visible());
     CHECK(list.scroll_offset() == (point_t{ 0, 0 }));
-    CHECK(!list.interact(wheel_at(point_t{ 10, 100 }, point_t{ 1, 0 })));
+    CHECK(!dispatch_step(list, wheel_at(point_t{ 10, 100 }, point_t{ 1, 0 })));
     CHECK(list.scroll_offset().x() == 0);
 
     image_t list_frame{ extent_t{ 240, 180 } };
@@ -847,7 +847,7 @@ void test_list_regression() {
     // No header band at the top of a list: the very first pixel row belongs to row 0, while the same
     // pixel of a table is the header.
     CHECK(list_frame.pixel(200, 0) == row_fill_color);
-    table_view_t table;
+    table_view_t& table = *new table_view_t;
     table.set_geometry(rect_t{ 0, 0, 240, 180 });
     table.set_model(&model);
     image_t table_frame{ extent_t{ 240, 180 } };
@@ -863,9 +863,10 @@ void test_list_regression() {
     image_t unfocused{ extent_t{ 240, 180 } };
     paint_into(table, unfocused);
     CHECK(unfocused.pixel(80, 30) == grid_color); // no focus, no outline: the grid line shows
-    input_router_t table_router{ table };
-    table_router.set_focus(&table);
-    CHECK(table.has_focus());
+    world_t world;
+    world.add_item(&table);
+    world.set_focus(&table);
+    CHECK(table.focused());
     image_t marked{ extent_t{ 240, 180 } };
     paint_into(table, marked);
     CHECK(marked.pixel(80, 30) == cell_outline_color);
@@ -900,14 +901,14 @@ void test_header_child() {
 
     image_t visible{ extent_t{ 240, 180 } };
     paint_into(view, visible);
-    CHECK(header_item->is_visible());
+    CHECK(header_item->visible());
     CHECK(count_color(visible, band, header_fill_color) > 0);
     CHECK(count_color(visible, band, text_color) > 0);
 
     // Hiding the header changes NO geometry (it is not a band carved out of the content); it only
     // stops the strip from being painted.
     header_item->set_visible(false);
-    CHECK(!header_item->is_visible());
+    CHECK(!header_item->visible());
     CHECK(view.destination_rect() == destination);
     const int content_width_before = view.content_width();
     image_t hidden{ extent_t{ 240, 180 } };
@@ -916,7 +917,7 @@ void test_header_child() {
     CHECK(view.content_width() == content_width_before);
     CHECK(count_color(hidden, band, header_fill_color) == 0);
     CHECK(count_color(hidden, band, text_color) == 0);
-    // The rows below the (still reserved) band are painted exactly as before.
+    // The rows below the (still reserved) band are painted over the whole destination.
     const rect_t rows{ destination.x(), destination.y(), destination.width(),
                        destination.height() };
     CHECK(count_color(hidden, rows, row_fill_color) > 0);

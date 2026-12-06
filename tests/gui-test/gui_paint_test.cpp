@@ -1,4 +1,4 @@
-// H2: the paint-engine seam (engine_state_t / paint_engine_t / paint_device_t), the SDL-backed
+// H2: the paint-engine seam (engine_state_t / paint_engine_t / device_t), the SDL-backed
 // image_t device and painter_t's clear / fill_rect / draw_rect.
 //
 // Every assertion is an offscreen pixel check: the same code path the window will use, with no
@@ -18,7 +18,7 @@
 
 #include "hwshqtb/gui/image_decoder_t.h"
 #include "hwshqtb/gui/image_t.h"
-#include "hwshqtb/gui/paint_device_t.h"
+#include "hwshqtb/gui/device_t.h"
 #include "hwshqtb/gui/paint_engine_t.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/gui/transform_t.h"
@@ -53,7 +53,8 @@ static_assert((transform_t::from_scale(2.0, 2.0) * transform_t::from_translate(1
               == point_t{ 8, 0 });
 static_assert(engine_state_t{}.is_dirty());
 static_assert(engine_state_t{}.dirty_flags()
-              == (engine_state_t::dirty_color | engine_state_t::dirty_clip | engine_state_t::dirty_transform));
+              == (engine_state_t::dirty_t{ engine_state_t::dirty_flag::COLOR } | engine_state_t::dirty_flag::CLIP
+                  | engine_state_t::dirty_flag::TRANSFORM));
 static_assert(engine_state_t{}.color() == color_t{});
 static_assert(engine_state_t{}.transform().is_identity());
 
@@ -346,7 +347,8 @@ int main() {
         engine_state_t state;
         CHECK(state.is_dirty());
         CHECK(state.dirty_flags()
-              == (engine_state_t::dirty_color | engine_state_t::dirty_clip | engine_state_t::dirty_transform));
+              == (engine_state_t::dirty_t{ engine_state_t::dirty_flag::COLOR } | engine_state_t::dirty_flag::CLIP
+                  | engine_state_t::dirty_flag::TRANSFORM));
         CHECK(state.color() == color_t{});
         CHECK(!state.clip_enabled());
         CHECK(state.clip().isEmpty());
@@ -354,26 +356,26 @@ int main() {
 
         state.clear_dirty();
         CHECK(!state.is_dirty());
-        CHECK(state.dirty_flags() == 0);
+        CHECK(state.dirty_flags() == engine_state_t::dirty_flag::NONE);
 
         state.set_color(color_t::red_color());
         CHECK(state.color() == color_t::red_color());
-        CHECK(state.dirty_flags() == engine_state_t::dirty_color);
+        CHECK(state.dirty_flags() == engine_state_t::dirty_flag::COLOR);
 
         state.set_clip(rect_t{ 1, 2, 3, 4 });
         CHECK(state.clip_enabled());
         CHECK(state.clip() == rect_t{ 1, 2, 3, 4 });
-        CHECK((state.dirty_flags() & engine_state_t::dirty_clip) != 0);
+        CHECK(bool(state.dirty_flags() & engine_state_t::dirty_flag::CLIP));
 
         state.clear_clip();
         CHECK(!state.clip_enabled());
-        CHECK((state.dirty_flags() & engine_state_t::dirty_clip) != 0);
+        CHECK(bool(state.dirty_flags() & engine_state_t::dirty_flag::CLIP));
         CHECK(state.clip() == rect_t{ 1, 2, 3, 4 });   // disabling the clip keeps its last rectangle
 
         state.clear_dirty();
         state.set_transform(transform_t::from_translate(2.0, 3.0));
         CHECK(state.transform() == transform_t::from_translate(2.0, 3.0));
-        CHECK(state.dirty_flags() == engine_state_t::dirty_transform);
+        CHECK(state.dirty_flags() == engine_state_t::dirty_flag::TRANSFORM);
         CHECK(state.color() == color_t::red_color());  // the transform setter leaves colour alone
     }
 

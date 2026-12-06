@@ -16,9 +16,9 @@ namespace hwshqtb::gui::detail {
     /// It can only be constructed from an SDL_Renderer*, an SDL type that must not appear in a
     /// public header; a public constructor could only take a void*, which would give up the type
     /// safety of every caller for nothing. The public contract is paint_engine_t — tests and users
-    /// reach features() and drawing through paint_device_t::paint_engine(), so the concrete backend
-    /// stays replaceable. A future public backend (for example drawing straight into a window
-    /// renderer, G7) can be exposed once its construction no longer needs an SDL handle.
+    /// reach features() and drawing through device_t::paint_engine(), so the concrete backend
+    /// stays replaceable. A public backend that draws straight into a window renderer can be exposed
+    /// only when its construction does not need an SDL handle.
     ///
     /// @par SDL stays in the .cpp
     /// The class holds no SDL member: `impl` is defined in sdl_paint_engine.cpp, so the SDL header
@@ -27,15 +27,15 @@ namespace hwshqtb::gui::detail {
     ///
     /// @par What it supports
     /// features() = primitive_transform | pixmap_transform | clip | blend. antialiasing is
-    /// deliberately NOT claimed: SDL3 exposes no antialiasing switch for its rect/line rasteriser
-    /// (antialiasing is deferred to a later stage), and a feature query must not promise something
-    /// the backend cannot do.
+    /// deliberately NOT claimed: SDL3 exposes no antialiasing switch for its rect/line rasteriser, and
+    /// a feature query must not promise something the backend cannot do.
     ///
     /// update_state() applies the colour (SDL_SetRenderDrawColor), the clip (SDL_SetRenderClipRect,
     /// disabled for the default state) and the transform. The transform is applied with
     /// SDL_SetRenderScale: SDL's renderer coordinates support a scale but no rotation, skew or
     /// translation, so only m11/m22 can be honoured. That is the whole transform the painter exposes
-    /// today (identity); a general affine needs the G1/G7 work and a richer backend.
+    /// today (identity); a general affine needs a backend that supports rotation, skew and
+    /// translation.
     ///
     /// @par Glyph rasterisation
     /// draw_glyphs() draws GLYPH INDICES of the run's font_engine_t: the first time a glyph is asked
@@ -59,7 +59,7 @@ namespace hwshqtb::gui::detail {
         sdl_paint_engine_t& operator=(const sdl_paint_engine_t&) = delete;
 
         engine_feature_t features() const noexcept override;
-        bool begin(paint_device_t& device) override;
+        bool begin(device_t& device) override;
         bool end() override;
         void update_state(const engine_state_t& state) override;
         void draw_rects(const rect_t* rects, int count, bool fill) override;
@@ -74,8 +74,8 @@ namespace hwshqtb::gui::detail {
         ///         refused the upload.
         void* ensure_glyph_texture(const font_engine_t* engine, std::uint32_t glyph);
 
-        struct impl;
-        std::unique_ptr<impl> _impl;
+        struct impl_t;
+        std::unique_ptr<impl_t> _impl;
     };
 }
 

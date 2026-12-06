@@ -1,7 +1,7 @@
-#ifndef HWSHQTB__GUI__DETAIL__OFFSCREEN_SURFACE_H
-#define HWSHQTB__GUI__DETAIL__OFFSCREEN_SURFACE_H
+#ifndef HWSHQTB__GUI__DETAIL__OFFSCREEN_SURFACE_T_H
+#define HWSHQTB__GUI__DETAIL__OFFSCREEN_SURFACE_T_H
 
-/// @file detail/offscreen_surface.h
+/// @file detail/offscreen_surface_t.h
 /// @brief Internal: the ARGB8888 pixel buffer plus software renderer that stands in for a window
 ///        target (the single implementation behind image_t and offscreen_window_t).
 
@@ -30,20 +30,20 @@ namespace hwshqtb::gui::detail {
     /// @note Internal: no surface type appears in an installed header.
     /// @note The renderer's default target is this surface, so anything painted without an explicit
     ///       render target lands in the pixels read back by pixel().
-    class offscreen_surface {
+    class offscreen_surface_t {
     public:
         /// @brief Allocate @p size ARGB8888 pixels and the software renderer over them.
         /// @param size The extent in pixels; both sides must be positive.
         /// @throws std::invalid_argument when either side is not positive.
         /// @throws std::runtime_error when SDL refuses the surface or the renderer.
-        explicit offscreen_surface(extent_t size);
+        explicit offscreen_surface_t(extent_t size);
 
-        ~offscreen_surface();
+        ~offscreen_surface_t();
 
-        offscreen_surface(const offscreen_surface&) = delete;
-        offscreen_surface& operator=(const offscreen_surface&) = delete;
-        offscreen_surface(offscreen_surface&&) = delete;
-        offscreen_surface& operator=(offscreen_surface&&) = delete;
+        offscreen_surface_t(const offscreen_surface_t&) = delete;
+        offscreen_surface_t& operator=(const offscreen_surface_t&) = delete;
+        offscreen_surface_t(offscreen_surface_t&&) = delete;
+        offscreen_surface_t& operator=(offscreen_surface_t&&) = delete;
 
         /// @brief The extent of the allocated pixels.
         /// @note noexcept.

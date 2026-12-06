@@ -18,7 +18,7 @@
 #include <string>
 
 #include "hwshqtb/gui/font_engine_t.h"
-#include "win32_font_engine.h"
+#include "win32_font_engine_t.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -57,13 +57,13 @@ using namespace win32_font_engine_test;
 int main() {
     std::printf("== win32 font engine: GDI behind the font_engine_t seam ==\n");
 
-    std::unique_ptr<hwshqtb::gui::detail::win32_font_engine> engine;
+    std::unique_ptr<hwshqtb::gui::detail::win32_font_engine_t> engine;
     try {
         // An empty family means "the system UI face"; 0 means "the size the system asks for".
-        engine = std::make_unique<hwshqtb::gui::detail::win32_font_engine>("", 0);
+        engine = std::make_unique<hwshqtb::gui::detail::win32_font_engine_t>("", 0);
     }
     catch (const std::exception& error) {
-        std::printf("win32_font_engine: cannot run here (%s)\n", error.what());
+        std::printf("win32_font_engine_t: cannot run here (%s)\n", error.what());
         return 1;
     }
 

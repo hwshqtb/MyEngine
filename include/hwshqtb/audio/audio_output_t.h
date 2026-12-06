@@ -143,13 +143,13 @@ namespace hwshqtb::audio {
         void set_volume(double volume);
 
     private:
-        struct impl;
+        struct impl_t;
 
         /// @brief Apply the volume to the backend.
         void apply_volume();
 
         /// @brief The backend stream; null for a NULL output.
-        std::unique_ptr<impl> _impl;
+        std::unique_ptr<impl_t> _impl;
         /// @brief The layout actually opened.
         audio_format_t _format{};
         /// @brief The queue capacity in bytes.

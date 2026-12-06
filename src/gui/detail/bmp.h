@@ -22,6 +22,14 @@ namespace hwshqtb::gui::detail {
     /// @note Shared by every platform_window_t implementation, so all of them write the same file.
     void write_bmp(SDL_Surface* raw, std::string_view path, std::string_view api);
 
+    /// @brief Read the frame of @p renderer's current target back and write it to @p path.
+    /// @param renderer The renderer whose current target holds the painted frame.
+    /// @param path The output file path.
+    /// @throws std::runtime_error when the read-back fails (the message carries SDL_GetError()) or
+    ///         the file cannot be written.
+    /// @note The one capture flow of both platform windows: read the target, normalise and save.
+    void write_frame(SDL_Renderer* renderer, std::string_view path);
+
     /// @brief Load @p path as an ARGB8888 surface (the reader next to write_bmp()).
     /// @param path The input file path.
     /// @return A new surface the caller owns, or nullptr when the file is missing or not a BMP SDL can

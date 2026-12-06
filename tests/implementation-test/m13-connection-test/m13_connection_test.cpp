@@ -17,7 +17,7 @@
 #include <hwshqtb/metaobject/basic_def.h>
 #include <hwshqtb/metaobject/core_application.h>
 #include <hwshqtb/metaobject/cvref_meta_type_t.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/log.h>
 #include <hwshqtb/metaobject/macros.h>
 #include <hwshqtb/metaobject/meta_constructor_t.h>
@@ -193,8 +193,8 @@ META_OBJECT(invoke_value_t);
 /// ("const std::string&"), which is exactly what the bare-spelling comparison has to peel. The
 /// referents are members, so a captured value stays observable after the call. Two referent types:
 /// std::string and std::vector<int>. Both are spelled at BOTH levels: the object-first order puts the
-/// out slot THIRD, so a std::string slot no longer competes with the std::string_view signature (it
-/// did when the out slot was first — that call was ambiguous), and `label() const` is the fixture the
+/// out slot THIRD, so a std::string slot does not compete with the std::string_view signature (with
+/// the out slot first that call is ambiguous), and `label() const` is the fixture the
 /// object-level std::string check in (17a'') uses.
 struct invoke_ref_target_t : object_t {
     OBJECT
@@ -266,7 +266,7 @@ public:
                 parked = 1;             // the round is over: nothing of ours is in flight now
                 if (destroy_requested.load() != 0 && target != nullptr) {
                     // (17h): destroy the receiver WITHOUT processing the queue. ~object_t ->
-                    // event_dispatcher::remove_object() purges the pending meta-call event; the
+                    // event_dispatcher_t::remove_object() purges the pending meta-call event; the
                     // event's destructor must cancel the sync and wake the BlockingQueued poster.
                     delete target;
                     target = nullptr;
@@ -276,7 +276,7 @@ public:
                 continue;
             }
             parked = 0;
-            event_dispatcher::instance().send_posted_events();
+            event_dispatcher_t::instance().send_posted_events();
             std::this_thread::yield();
         }
     }
@@ -529,8 +529,8 @@ int main(int argc, char** argv) {
     const meta_constructor_t ctor_handle = collide.meta_object()->constructor(ctor_index);
     CHECK(ctor_handle.is_valid());
 
-    // The structural fact the old runtime refusal used to prove: no method-space lookup can name a
-    // constructor, so no meta_method_t endpoint can ever BE a constructor.
+    // The structural fact: no method-space lookup can name a constructor, so no meta_method_t
+    // endpoint can ever BE a constructor.
     CHECK(collide.meta_object()->index_of_method("collide_t(int)") == index_npos);
     CHECK(!collide.meta_object()->method("collide_t(int)").is_valid());
     CHECK(!collide.meta_object()->signal("collide_t(int)").is_valid());
@@ -555,8 +555,8 @@ int main(int argc, char** argv) {
     CHECK(!functor_hit.is_valid());
     CHECK(log_records().size() == before);
 
-    // (13d) The handle overload only accepts meta_method_t, and the lookup that used to hand it a
-    //       constructor now hands it an invalid handle; connect() refuses an invalid endpoint.
+    // (13d) The handle overload only accepts meta_method_t, and the lookup hands a constructor an
+    //       invalid handle; connect() refuses an invalid endpoint.
     CHECK(!sender.connect(sender.meta_object()->method("ping(int) const"),
                           &collide,
                           collide.meta_object()->method("collide_t(int)")).is_valid());
@@ -815,18 +815,17 @@ int main(int argc, char** argv) {
         }
 
         // ---- (17a') the OBJECT-level Ret& form checks the return type, through the handle ----
-        // This is the path that used to be UNCHECKED: its Direct branch wrote the row's own return
-        // type through `&ret` whatever the caller's Ret was, so a wrong Ret silently wrote into a
-        // foreign object and the call still answered true. The form now resolves the same own-first
-        // winner and hands the call to method(signature).invoke(), which owns the ONE check:
-        // false, the slot untouched, the method never run, and exactly one Critical naming the row,
-        // its actual return type and the expected one.
+        // The Direct branch checks the return type before writing through `&ret`: a Ret that does not
+        // match the row's return type is refused instead of writing into a foreign object. The form
+        // resolves the same own-first winner and hands the call to method(signature).invoke(), which
+        // owns the ONE check: false, the slot untouched, the method never run, and exactly one
+        // Critical naming the row, its actual return type and the expected one.
         {
             const int calls_before_object = local.calls.load();
             const std::size_t before_object_wrong = log_records().size();
             // A `long` slot for an `int`-returning row: a genuinely different type, and a slot big
-            // enough that the pre-fix unchecked write would land INSIDE it (so the mutation run shows
-            // the wrong-type write instead of a stack corruption).
+            // enough that a wrongly typed write would land INSIDE it (so the check is observable
+            // instead of a stack corruption).
             long untouched = 123456789L;
             CHECK(!local_meta.invoke(local, "compute(int)", untouched, connection_type_flag::DIRECT, 7));
             CHECK(untouched == 123456789L);                            // nothing was written through it
@@ -853,8 +852,8 @@ int main(int argc, char** argv) {
         // copy), while `int` is still refused with the one Critical. The TABLE-level half uses
         // `values() const` (`const std::vector<int>&`) for the vector shape and `label() const` for
         // the std::string shape: with the object-first order the out slot is the THIRD parameter, so a
-        // std::string slot no longer collides with the std::string_view signature — before phase 9
-        // that call was AMBIGUOUS, which is why this level could not spell it at all.
+        // std::string slot does not collide with the std::string_view signature — with the out slot
+        // second that call is AMBIGUOUS, which is why this level could not spell it.
         {
             invoke_ref_target_t ref_target;
             ref_target.set_parent(root);
@@ -925,11 +924,11 @@ int main(int argc, char** argv) {
             }
 
             // (e) THE POINT OF THE OBJECT-FIRST ORDER: a `std::string` out slot at the OBJECT level.
-            //     The out slot is the THIRD parameter now, so it no longer competes with the
+            //     The out slot is the THIRD parameter, so it does not compete with the
             //     `std::string_view` signature: the typed form is the more specialized template and
-            //     wins, so the call compiles. Under the old order both candidates were viable with one
-            //     user-defined conversion each (std::string -> string_view on one side, const char[] ->
-            //     string_view on the other), so this very call was AMBIGUOUS.
+            //     wins, so the call compiles. With the out slot second both candidates are viable with
+            //     one user-defined conversion each (std::string -> string_view on one side, const
+            //     char[] -> string_view on the other), and that call is AMBIGUOUS.
             {
                 std::string label_out{ "before" };
                 CHECK(ref_meta.invoke(ref_target, "label() const", label_out));    // (i) the Auto form
@@ -1116,7 +1115,7 @@ int main(int argc, char** argv) {
             CHECK(posted.is_valid());
             CHECK(!posted.is_initialized());                           // nothing has run yet
             CHECK(posted.type().is<int>());
-            event_dispatcher::instance().send_posted_events();
+            event_dispatcher_t::instance().send_posted_events();
             CHECK(local.value.load() == 5);                            // it did run, on the queue
             CHECK(posted.is_initialized());                            // ... and the event marked it
             CHECK(posted.get<int>() == 10);                            // 5 * 2, produced by the event
@@ -1147,7 +1146,7 @@ int main(int argc, char** argv) {
             CHECK(!queued_result.is_initialized());
             CHECK(queued_result.type().is<int>());
             CHECK(local.calls.load() == calls_before_queued);          // posted, not run
-            event_dispatcher::instance().send_posted_events();
+            event_dispatcher_t::instance().send_posted_events();
             CHECK(queued_result.get<int>() == 42);                     // the value appears after processing
             CHECK(local.calls.load() == calls_before_queued + 1);      // the body ran exactly once
             CHECK(local.value.load() == 21);
@@ -1158,7 +1157,7 @@ int main(int argc, char** argv) {
             CHECK(local_meta.invoke(local, "compute(int)", out, connection_type_flag::QUEUED, 21));
             CHECK(out == -1);                                          // untouched until the event runs
             CHECK(local.calls.load() == calls_before_queued + 1);      // still only the posted one above
-            event_dispatcher::instance().send_posted_events();
+            event_dispatcher_t::instance().send_posted_events();
             CHECK(out == 42);
             CHECK(local.calls.load() == calls_before_queued + 2);
 
@@ -1204,7 +1203,7 @@ int main(int argc, char** argv) {
             CHECK(!erased_queued.is_initialized());
             CHECK(erased_queued.type().is<int>());
             CHECK(local.calls.load() == calls_before_erased + 2);      // posted, not run yet
-            event_dispatcher::instance().send_posted_events();
+            event_dispatcher_t::instance().send_posted_events();
             CHECK(erased_queued.is_initialized());
             CHECK(erased_queued.get<int>() == 42);
             CHECK(local.calls.load() == calls_before_erased + 3);
@@ -1215,7 +1214,7 @@ int main(int argc, char** argv) {
             CHECK(compute.invoke(local, erased_out_queued, connection_type_flag::QUEUED, erased_span));
             CHECK(!erased_out_queued.is_initialized());
             CHECK(local.calls.load() == calls_before_erased + 3);
-            event_dispatcher::instance().send_posted_events();
+            event_dispatcher_t::instance().send_posted_events();
             CHECK(erased_out_queued.is_initialized());
             CHECK(erased_out_queued.get<int>() == 42);
             CHECK(local.calls.load() == calls_before_erased + 4);
@@ -1327,7 +1326,7 @@ int main(int argc, char** argv) {
             CHECK(!named_queued.is_initialized());
             CHECK(named_queued.type().is<int>());
             CHECK(local.calls.load() == calls_before_object_erased + 2);   // posted, not run
-            event_dispatcher::instance().send_posted_events();
+            event_dispatcher_t::instance().send_posted_events();
             CHECK(named_queued.is_initialized());
             CHECK(named_queued.get<int>() == 42);
             CHECK(local.calls.load() == calls_before_object_erased + 3);
@@ -1338,7 +1337,7 @@ int main(int argc, char** argv) {
                 erased_args));
             CHECK(!named_slot.is_initialized());
             CHECK(local.calls.load() == calls_before_object_erased + 3);
-            event_dispatcher::instance().send_posted_events();
+            event_dispatcher_t::instance().send_posted_events();
             CHECK(named_slot.is_initialized());
             CHECK(named_slot.get<int>() == 42);
             CHECK(local.calls.load() == calls_before_object_erased + 4);
@@ -1427,7 +1426,7 @@ int main(int argc, char** argv) {
             // (a thread that has data already created its dispatcher, so the pointer is never null).
             using thread_ptr = decltype(std::declval<object_t&>().thread());
             thread_ptr cancel_thread = cancel_target->thread();
-            event_dispatcher* cancel_dispatcher = event_dispatcher::instance(cancel_thread);
+            event_dispatcher_t* cancel_dispatcher = event_dispatcher_t::instance(cancel_thread);
             const std::size_t pending_before = cancel_dispatcher->pending_event_count();
             const int compute_before = g_compute_calls.load();
 

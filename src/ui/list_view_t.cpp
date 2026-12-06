@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 
+#include "detail/item_model_text.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/metaobject/register_object.h"
 #include "hwshqtb/ui/style_t.h"
@@ -31,17 +32,7 @@ namespace hwshqtb::ui {
         std::string_view text;
         const item_model_t* const source = model();
         if (source != nullptr) {
-            const ::hwshqtb::metaobject::any_t value =
-                source->data(row, 0, item_role_enum::DISPLAY);
-            if (value.is_initialized()) {
-                if (value.is<std::string_view>()) {
-                    text = value.get<std::string_view>();
-                }
-                else if (value.is<std::string>()) {
-                    owned_text = value.get<std::string>();
-                    text = owned_text;
-                }
-            }
+            text = detail::text_of(source->data(row, 0, item_role_enum::DISPLAY), owned_text);
         }
         if (text.empty()) {
             return;
@@ -54,7 +45,7 @@ namespace hwshqtb::ui {
             rect.height(),
         };
         control_state_t state;
-        state.enabled = is_enabled();
+        state.enabled = enabled();
         state.text = text;
         painter.save();
         painter.set_clip(text_rect);

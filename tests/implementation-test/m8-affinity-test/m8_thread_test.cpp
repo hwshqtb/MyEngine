@@ -8,7 +8,7 @@
 
 #include <hwshqtb/metaobject/basic_def.h>
 #include <hwshqtb/metaobject/core_application.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/event_t.h>
 #include <hwshqtb/metaobject/macros.h>
 #include <hwshqtb/metaobject/object_t.h>
@@ -55,14 +55,14 @@ int main(int argc, char** argv) {
     std::printf("== M8: per-thread dispatcher ==\n");
 
     // (1) The same thread always sees the same dispatcher.
-    event_dispatcher& main_a = event_dispatcher::instance();
-    event_dispatcher& main_b = event_dispatcher::instance();
+    event_dispatcher_t& main_a = event_dispatcher_t::instance();
+    event_dispatcher_t& main_b = event_dispatcher_t::instance();
     CHECK(&main_a == &main_b);
 
     // (2) A different thread sees a different dispatcher.
-    event_dispatcher* from_thread = nullptr;
+    event_dispatcher_t* from_thread = nullptr;
     std::thread worker([&from_thread] {
-        from_thread = &event_dispatcher::instance();
+        from_thread = &event_dispatcher_t::instance();
     });
     worker.join();
     CHECK(from_thread != nullptr);
@@ -72,32 +72,32 @@ int main(int argc, char** argv) {
     //     dispatcher.
     auto* receiver = new counter_t;
     receiver->set_parent(root);
-    event_dispatcher::instance().post_event(receiver, new event_t(event_type_enum::USER));
-    CHECK(event_dispatcher::instance().pending_event_count() == 1);
+    event_dispatcher_t::instance().post_event(receiver, new event_t(event_type_enum::USER));
+    CHECK(event_dispatcher_t::instance().pending_event_count() == 1);
 
     std::size_t worker_pending = 1;
     std::thread worker2([&worker_pending] {
-        worker_pending = event_dispatcher::instance().pending_event_count();
+        worker_pending = event_dispatcher_t::instance().pending_event_count();
     });
     worker2.join();
     CHECK(worker_pending == 0);
 
     // (4) Draining on the main thread really empties its own queue.
-    event_dispatcher::instance().process_events();
-    CHECK(event_dispatcher::instance().pending_event_count() == 0);
+    event_dispatcher_t::instance().process_events();
+    CHECK(event_dispatcher_t::instance().pending_event_count() == 0);
 
     // (5) A worker can post and dispatch on its own queue; the main thread's queue is unaffected.
     std::atomic<int> dispatched{0};
     std::thread worker3([&dispatched] {
         auto* r = new counter_t;      // leaked on purpose: the test is short-lived
-        event_dispatcher::instance().post_event(r, new event_t(event_type_enum::USER));
-        if (event_dispatcher::instance().process_events()) {
+        event_dispatcher_t::instance().post_event(r, new event_t(event_type_enum::USER));
+        if (event_dispatcher_t::instance().process_events()) {
             dispatched = 1;
         }
     });
     worker3.join();
     CHECK(dispatched.load() == 1);
-    CHECK(event_dispatcher::instance().pending_event_count() == 0);
+    CHECK(event_dispatcher_t::instance().pending_event_count() == 0);
 
     // (6) Thread affinity: an object captures the thread it was constructed on, children inherit
     //     their parent's thread, and objects built on different threads differ.
@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
         auto* own = new counter_t;               // owned by this thread (leaked on purpose)
         foreign_ptr = own;
         for (long long i = 0; i < 200000000LL && worker_saw.load() == 0; ++i) {
-            event_dispatcher::instance().send_posted_events();
+            event_dispatcher_t::instance().send_posted_events();
             if (own->events > 0) {
                 worker_saw = 1;
             }
@@ -136,9 +136,9 @@ int main(int argc, char** argv) {
     counter_t* foreign = foreign_ptr.load();
     CHECK(foreign != nullptr);
     if (foreign != nullptr) {
-        event_dispatcher::instance().post_event(foreign, new event_t(event_type_enum::USER));
+        event_dispatcher_t::instance().post_event(foreign, new event_t(event_type_enum::USER));
         // Decisive probe: did the entry actually land on the worker's queue?
-        event_dispatcher* worker_dispatcher = event_dispatcher::instance(foreign->thread());
+        event_dispatcher_t* worker_dispatcher = event_dispatcher_t::instance(foreign->thread());
         CHECK(worker_dispatcher != nullptr);
         if (worker_dispatcher != nullptr) {
             std::printf("  [probe] worker queue after post = %zu\n",

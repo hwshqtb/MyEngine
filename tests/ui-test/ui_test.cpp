@@ -1,4 +1,4 @@
-// W1: widget_t / widget_window_t and the painter prerequisites they rest on.
+// W1: widget_t / widget_world_t and the painter prerequisites they rest on.
 //
 // The acceptance criteria as executable checks:
 //  1. geometry: three nested widgets, map_to_global() is the accumulated offset, round-trip exact;
@@ -9,16 +9,24 @@
 //     its parent is clipped, a hidden child is not drawn;
 //  5. non-widget children: a plain object_t child is neither rendered nor hit, and the child list of
 //     the object tree stays intact;
-//  6. interact() is host-neutral: a test widget receives the exact interaction_t it was given (the
-//     host computes the local mouse position; interact() never translates);
+//  6. the delivery is host-neutral: a test widget receives the exact payload it was given (the host
+//     computes the local pointer position; the delivery never translates);
 //  7. update()/set_geometry() reach the repaint sink, including from a nested widget;
-//  8. the W1 properties (visible / enabled) are real reflected properties; geometry is not (yet);
+//  8. the W1 properties (visible / enabled) and geometry are real reflected properties;
 //  9. the painter prerequisites: the translate feature bit (SDL does not declare it, so the CPU path
-//     must run), CPU translation of glyph runs and rectangles, the clip stack, save()/restore().
+//     must run), CPU translation of glyph runs and rectangles, the clip stack, save()/restore();
+// 10. the input-session state properties: focus_policy on the item, focused / hovered on the widget
+//     (hover is the 2D presentation state; focus is the visual copy of the session focus). Each is a
+//     plain reflected property: readable, writable through its write end, and announced by the
+//     matching notifier exactly once per real change. The focused write end is a COMMAND: it asks the
+//     focus authority, so a reflection write really moves the session focus; the focus request
+//     channel reaches the nearest handler.
+// 11. the six size / layout properties of item2d_t (minimum_size / maximum_size / stretch / opaque /
+//     horizontal_policy / vertical_policy) are the same kind of plain reflected property.
 //
 // No window and no video subsystem are created here: everything is offscreen through image_t, plus a
 // recording paint engine for the parts that are invisible in pixels (glyph positions, the engine
-// state). The window host (widget_window_t) is exercised by examples/ui_demo.
+// state). The window host (widget_world_t) is exercised by examples/ui_demo.
 //
 // Note on CHECK: variadic, because several expressions build braced value types inline
 // (rect_t{ 5, 4, 6, 5 }); the preprocessor separates on those commas, __VA_ARGS__ joins them back.
@@ -35,13 +43,19 @@
 #include "hwshqtb/gui/interaction_t.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/metaobject/any_t.h"
+#include "hwshqtb/metaobject/event_dispatcher_t.h"
 #include "hwshqtb/metaobject/meta_object_t.h"
 #include "hwshqtb/metaobject/meta_property_t.h"
 #include "hwshqtb/metaobject/object_t.h"
+#include "hwshqtb/ui/world_t.h"
 #include "hwshqtb/ui/widget_t.h"
+#include "step_dispatch_test.h"
 
 using namespace hwshqtb::gui;
 using namespace hwshqtb::metaobject;
+using hwshqtb::ui::focus_policy_enum;
+using hwshqtb::ui::world_t;
+using hwshqtb::ui::size_policy_enum;
 using hwshqtb::ui::widget_t;
 
 namespace ui_test {
@@ -113,18 +127,67 @@ private:
     color_t _color;
 };
 
-/// A widget that records the interaction_t it receives; used to prove interact() is host-neutral.
+/// One recorded event, in the old single-step field shape the assertions read.
+struct recorded_t {
+    point_t mouse{};
+    mouse_button_t buttons{};
+    bool mouse_pressed = false;
+    bool mouse_released = false;
+    mouse_button_enum button = mouse_button_enum::LEFT;
+    point_t wheel{};
+    std::string text_input{};
+    std::uint32_t modifiers = 0;
+    int key = 0;
+    bool key_pressed = false;
+    bool key_released = false;
+    /// @brief Whether the receiver's rectangle contained the pointer (derived; hover is a widget state).
+    bool hovered = false;
+    /// @brief Whether the LEFT button was held (derived from buttons; there is no shorthand field).
+    bool mouse_down = false;
+    /// @brief Which event arrived: true for device_event_t, false for input_event_t.
+    bool device = true;
+};
+
+/// A widget that records the event it receives; used to prove the delivery is host-neutral.
 class recording_widget_t final: public widget_t {
 public:
     using widget_t::widget_t;
 
-    bool interact(const interaction_t& in) override {
-        last = in;
+    void device_event(device_event_t* event) override {
+        const pointer_t& pointer = event->pointer();
+        last = recorded_t{};
+        last.device = true;
+        last.mouse = pointer.position;
+        last.buttons = pointer.buttons;
+        last.button = pointer.button;
+        last.mouse_pressed = pointer.pressed;
+        last.mouse_released = pointer.released;
+        last.modifiers = pointer.modifiers;
+        last.hovered = rect().contains(pointer.position);
+        last.mouse_down = (pointer.buttons & mouse_button_flag::LEFT) != mouse_button_flag::NONE;
         ++calls;
-        return consumed;
+        if (consumed) {
+            event->accept();
+        }
     }
 
-    interaction_t last{};
+    void input_event(input_event_t* event) override {
+        const input_t& in = event->input();
+        last = recorded_t{};
+        last.device = false;
+        last.key = in.key;
+        last.key_pressed = in.key_pressed;
+        last.key_released = in.key_released;
+        last.text_input = in.text_input;
+        last.wheel = in.wheel;
+        last.modifiers = in.modifiers;
+        ++calls;
+        if (consumed) {
+            event->accept();
+        }
+    }
+
+    recorded_t last{};
     bool consumed = false;
     int calls = 0;
 };
@@ -138,7 +201,7 @@ public:
         return supports_translate ? engine_feature_t{ engine_feature_flag::TRANSLATE } : engine_feature_t{};
     }
 
-    bool begin(paint_device_t&) override {
+    bool begin(device_t&) override {
         active = true;
         ++begins;
         return true;
@@ -163,7 +226,7 @@ public:
     }
 
     void draw_glyphs(const glyph_run_t& run) override {
-        // A run no longer carries a separate origin: the first glyph's baseline IS where it starts.
+        // A run carries no separate origin: the first glyph's baseline IS where it starts.
         origin = run.count > 0 ? run.positions[0] : point_t{};
         positions.assign(run.positions, run.positions + run.count);
         ++glyph_runs;
@@ -184,7 +247,7 @@ public:
 };
 
 /// A paint device that hands out the recording engine (never rasterises, never touches SDL).
-class recording_device_t final: public paint_device_t {
+class recording_device_t final: public device_t {
 public:
     explicit recording_device_t(extent_t size):
         _size(size) { }
@@ -212,11 +275,17 @@ using namespace ui_test;  // the file-local test namespace stays the file's own 
 
 int main() {
     pin_builtin_font_family(); // deterministic text: the built-in face, not the machine's UI font
-    std::printf("== W1: widget_t, widget_window_t and the painter prerequisites ==\n");
+    std::printf("== W1: widget_t, widget_world_t and the painter prerequisites ==\n");
 
-    // No application object here: register the builtin names the reflected widget properties are
-    // resolved through (visible / enabled are bool).
+    // No application object here: register the builtin names the reflected properties are resolved
+    // through (bool for visible/enabled/focused/hovered and the size/layout ones,
+    // the enums for focus/size policy, the struct-typed sizes of item2d_t): a property read() /
+    // write() resolves its type by NAME through this registry, and a type is in it only after an
+    // interface carrying it has been used.
     (void)meta_type_t::register_type<bool>();
+    (void)meta_type_t::register_type<focus_policy_enum>();
+    (void)meta_type_t::register_type<size_policy_enum>();
+    (void)meta_type_t::register_type<extent_t>();
 
     // ---- (0) the core marker: object_t is not a widget, widget_t is ----
     {
@@ -281,44 +350,44 @@ int main() {
 
         CHECK(parent.item_count() == 2);
         // Overlap: the later child (painted last, i.e. on top) wins.
-        CHECK(parent.hit(point_t{ 30, 30 }) == &second);
-        CHECK(parent.hit(point_t{ 12, 12 }) == &first);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 30, 30 })) == &second);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 12, 12 })) == &first);
         // Half-open edges: a point on a right/bottom edge is outside that child.
-        CHECK(parent.hit(point_t{ 10, 10 }) == &first);
-        CHECK(parent.hit(point_t{ 50, 10 }) == nullptr);
-        CHECK(parent.hit(point_t{ 20, 50 }) == nullptr);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 10, 10 })) == &first);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 50, 10 })) == nullptr);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 20, 50 })) == nullptr);
         // Inside the parent, outside every child: no child, so the parent itself is the hit.
-        CHECK(parent.hit(point_t{ 90, 70 }) == nullptr);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 90, 70 })) == nullptr);
         CHECK(parent.rect().contains(point_t{ 90, 70 }));
         // Outside the parent: nullptr and not the parent either.
-        CHECK(parent.hit(point_t{ 150, 150 }) == nullptr);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 150, 150 })) == nullptr);
         CHECK(!parent.rect().contains(point_t{ 150, 150 }));
 
         // Hidden children are not hit (and neither is their subtree).
         first.set_visible(false);
-        CHECK(parent.hit(point_t{ 12, 12 }) == nullptr);
-        CHECK(parent.hit(point_t{ 30, 30 }) == &second);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 12, 12 })) == nullptr);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 30, 30 })) == &second);
         first.set_visible(true);
-        CHECK(parent.hit(point_t{ 12, 12 }) == &first);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 12, 12 })) == &first);
 
         // Disabled children are not hit either, but stay visible (they are still rendered).
         first.set_enabled(false);
-        CHECK(parent.hit(point_t{ 12, 12 }) == nullptr);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 12, 12 })) == nullptr);
         first.set_enabled(true);
-        CHECK(parent.hit(point_t{ 12, 12 }) == &first);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 12, 12 })) == &first);
 
         // The deepest widget wins: a grandchild inside `second`.
         widget_t inner{ &second };
         inner.set_geometry(rect_t{ 5, 5, 10, 10 });
-        CHECK(parent.hit(point_t{ 28, 28 }) == &inner);
-        CHECK(parent.hit(point_t{ 45, 45 }) == &second);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 28, 28 })) == &inner);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 45, 45 })) == &second);
 
         // A child that sticks out of its parent is clipped when it is painted, so it is not a hit
         // outside the parent either.
         widget_t overhanging{ &parent };
         overhanging.set_geometry(rect_t{ 90, 70, 50, 50 });
-        CHECK(parent.hit(point_t{ 95, 75 }) == &overhanging);
-        CHECK(parent.hit(point_t{ 105, 75 }) == nullptr);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 95, 75 })) == &overhanging);
+        CHECK(parent.hit(ray_t::from_point(point_t{ 105, 75 })) == nullptr);
         CHECK(!parent.rect().contains(point_t{ 105, 75 }));
     }
 
@@ -327,13 +396,13 @@ int main() {
         widget_t root;
         widget_t child{ &root };
         widget_t grandchild{ &child };
-        CHECK(root.is_visible());
-        CHECK(child.is_visible());
+        CHECK(root.visible());
+        CHECK(child.visible());
         CHECK(child.is_visible_in_window());
         CHECK(grandchild.is_visible_in_window());
 
         child.set_visible(false);
-        CHECK(!child.is_visible());
+        CHECK(!child.visible());
         CHECK(!child.is_visible_in_window());
         CHECK(!grandchild.is_visible_in_window());  // an ancestor is hidden
         CHECK(root.is_visible_in_window());          // the root itself is fine
@@ -365,9 +434,9 @@ int main() {
             painter_t painter{ image };
             CHECK(painter.begin());
             painter.clear(color_t::white_color());
-            root.render(painter);
-            // The paint() stack must be balanced: this fill lands at the device origin with the
-            // colour set here, not with the deep translate/clip the tree left behind.
+            paint_tree(root, painter, region_t{ painter.clip_rect() });
+            // The painter state the paint pass saves must be balanced: this fill lands at the device
+            // origin with the colour set here, not with the deep translate/clip the tree left behind.
             painter.set_color(color_t::cyan_color());
             painter.fill_rect(rect_t{ 0, 0, 2, 2 });
             painter.end();
@@ -412,7 +481,7 @@ int main() {
             painter_t painter{ hidden_panel };
             painter.begin();
             painter.clear(color_t::white_color());
-            root.render(painter);
+            paint_tree(root, painter, region_t{ painter.clip_rect() });
             painter.end();
         }
         CHECK(count_color(hidden_panel, green) == 0);
@@ -436,8 +505,8 @@ int main() {
         CHECK(host.item_count() == 1);
         CHECK(host.item_at_index(0) == &visual);
         CHECK(host.item_at_index(1) == nullptr);
-        CHECK(host.hit(point_t{ 10, 10 }) == &visual);
-        CHECK(host.hit(point_t{ 45, 45 }) == nullptr);  // the plain object is never a hit
+        CHECK(host.hit(ray_t::from_point(point_t{ 10, 10 })) == &visual);
+        CHECK(host.hit(ray_t::from_point(point_t{ 45, 45 })) == nullptr);  // the plain object is never a hit
         CHECK(host.children()[1] == plain);                  // ... but it is still in the object tree
 
         image_t image{ 50, 50 };
@@ -445,7 +514,7 @@ int main() {
             painter_t painter{ image };
             painter.begin();
             painter.clear(color_t::white_color());
-            host.render(painter);  // must skip `plain` and not break the child walk
+            paint_tree(host, painter, region_t{ painter.clip_rect() });  // must skip `plain` and not break the child walk
             painter.end();
         }
         CHECK(region_is(image, rect_t{ 5, 5, 20, 20 }, color_t::green_color()));
@@ -455,24 +524,23 @@ int main() {
         delete plain;
         CHECK(host.children().size() == 1);
         CHECK(host.item_count() == 1);
-        CHECK(host.hit(point_t{ 10, 10 }) == &visual);
+        CHECK(host.hit(ray_t::from_point(point_t{ 10, 10 })) == &visual);
         CHECK(host.is_widget());
     }
 
-    // ---- (6) interact() is host-neutral: the widget sees exactly what the host computed ----
+    // ---- (6) the delivery is host-neutral: the widget sees exactly what the host computed ----
     {
         recording_widget_t widget;
         widget.set_geometry(rect_t{ 100, 50, 80, 40 });  // a non-zero origin must not leak in
 
         interaction_t in;
         in.mouse = point_t{ 7, 9 };                       // already local, as the host computed it
-        in.mouse_down = true;
+        in.buttons = mouse_button_flag::LEFT;
         in.mouse_pressed = true;
         in.mouse_released = false;
-        in.hovered = true;
         in.modifiers = modifier_bits(modifier_t{ modifier_flag::SHIFT } | modifier_flag::CONTROL);
 
-        CHECK(!widget.interact(in));                      // default-constructed `consumed` is false
+        CHECK(!dispatch_step(widget, in));                      // default-constructed `consumed` is false
         CHECK(widget.calls == 1);
         CHECK(widget.last.mouse == point_t{ 7, 9 });      // no translation happened
         CHECK(widget.last.mouse_down);
@@ -486,27 +554,33 @@ int main() {
         CHECK(!has_modifier(widget.last.modifiers, modifier_flag::GUI));
 
         widget.consumed = true;
-        CHECK(widget.interact(in));                       // the return value is the host contract
+        CHECK(dispatch_step(widget, in));                       // the return value is the host contract
         CHECK(widget.calls == 2);
 
         // The base implementation consumes nothing (a host can rely on that).
         widget_t passive;
-        CHECK(!passive.interact(in));
+        CHECK(!dispatch_step(passive, in));
     }
 
     // ---- (7) update(): requests go to the tree's request receiver, including from nested widgets ----
     {
         // The tree keeps ONE receiver (an object_t), set on its root: the sink callables this replaced
-        // were a third mechanism. A local recorder stands in for the host.
+        // were a third mechanism. A local recorder stands in for the host. The request is QUEUED (an
+        // update_request_event_t, QEvent::UpdateRequest), so the recorder is drained after each action;
+        // one request per drained call is the contract, and consecutive requests would coalesce.
         struct recorder_t final: ::hwshqtb::metaobject::object_t {
             int repaints = 0;
             bool event(::hwshqtb::metaobject::event_t* e) override {
-                if (e != nullptr && e->type() == ::hwshqtb::metaobject::event_type_enum::PAINT) {
+                if (e != nullptr
+                    && e->type() == ::hwshqtb::metaobject::event_type_enum::UPDATE_REQUEST) {
                     ++repaints;
                     return true;
                 }
                 return object_t::event(e);
             }
+        };
+        const auto drain = [] {
+            ::hwshqtb::metaobject::event_dispatcher_t::instance().send_posted_events();
         };
         recorder_t recorder;
         widget_t root;
@@ -516,29 +590,38 @@ int main() {
 
         CHECK(recorder.repaints == 0);
         child.set_geometry(rect_t{ 1, 2, 3, 4 });     // set_geometry must request a repaint
+        drain();
         CHECK(recorder.repaints == 1);
         grandchild.set_geometry(rect_t{ 0, 0, 1, 1 }); // walks up two levels to the tree's receiver
+        drain();
         CHECK(recorder.repaints == 2);
         grandchild.update();
+        drain();
         CHECK(recorder.repaints == 3);
         grandchild.set_visible(false);
+        drain();
         CHECK(recorder.repaints == 4);
         grandchild.set_visible(false);                 // unchanged: no request, no signal
+        drain();
         CHECK(recorder.repaints == 4);
         grandchild.set_enabled(false);
+        drain();
         CHECK(recorder.repaints == 5);
         grandchild.set_enabled(true);
+        drain();
         CHECK(recorder.repaints == 6);
 
         // A tree without a receiver ignores update() (the host may simply not need repaints).
         widget_t orphan;
         orphan.set_geometry(rect_t{ 0, 0, 5, 5 });
         orphan.update();
+        drain();
         CHECK(recorder.repaints == 6);
 
         // Removing the receiver stops the requests.
         root.set_request_receiver(nullptr);
         child.set_geometry(rect_t{ 5, 5, 5, 5 });
+        drain();
         CHECK(recorder.repaints == 6);
 
         // The receiver belongs to the TREE, not to a subtree: configuring it from a nested widget
@@ -547,10 +630,31 @@ int main() {
         recorder_t nested_recorder;
         child.set_request_receiver(&nested_recorder);
         grandchild.update();
+        drain();
         CHECK(nested_recorder.repaints == 1);
         CHECK(recorder.repaints == 6);
         child.update();
+        drain();
         CHECK(nested_recorder.repaints == 2);
+
+        // repaint() is the SAME request delivered synchronously: the receiver answers before the call
+        // returns, and nothing is queued (so consecutive calls are not folded).
+        const int before_repaint = nested_recorder.repaints;
+        grandchild.repaint();
+        CHECK(nested_recorder.repaints == before_repaint + 1);
+        grandchild.repaint();
+        CHECK(nested_recorder.repaints == before_repaint + 2);
+        // update() stays the QUEUED delivery: nothing reaches the receiver until the queue drains, and
+        // a burst of updates folds into ONE request (QApplication::compressEvent).
+        grandchild.update();
+        grandchild.update();
+        CHECK(nested_recorder.repaints == before_repaint + 2);
+        drain();
+        CHECK(nested_recorder.repaints == before_repaint + 3);
+        // Both deliveries record the damage on the widget and every widget ancestor; the host consumes
+        // it when it paints (the local recorder does not, so the record is still there).
+        CHECK(!grandchild.damage().is_empty());
+        CHECK(!root.damage().is_empty());
     }
 
     // ---- (8) the W1 reflected properties: visible/enabled yes, geometry deferred ----
@@ -570,20 +674,24 @@ int main() {
         CHECK(enabled_property.is_valid());         // readable: a valid row always has a reader
         CHECK(enabled_property.is_writable());
         CHECK(enabled_property.is_notifiable());
-        // geometry is NOT a property in W1 (rect_t has no metatype registration yet).
-        CHECK(!meta->property("geometry").is_valid());
+        // geometry IS a property now (rect_t is a canonical type, so the reflection surface carries
+        // the struct like any other value); it was deliberately absent in W1.
+        const meta_property_t geometry_property = meta->property("geometry");
+        CHECK(geometry_property.is_valid());
+        CHECK(geometry_property.is_writable());
+        CHECK(geometry_property.is_notifiable());
 
         CHECK(visible_property.read(widget).get<bool>());
         CHECK(widget.set_property("visible", any_t(false)));
-        CHECK(!widget.is_visible());
+        CHECK(!widget.visible());
         CHECK(!visible_property.read(widget).get<bool>());
         CHECK(widget.set_property("visible", any_t(true)));
-        CHECK(widget.is_visible());
+        CHECK(widget.visible());
         CHECK(widget.set_property("enabled", any_t(false)));
-        CHECK(!widget.is_enabled());
+        CHECK(!widget.enabled());
         CHECK(!enabled_property.read(widget).get<bool>());
         CHECK(widget.set_property("enabled", any_t(true)));
-        CHECK(widget.is_enabled());
+        CHECK(widget.enabled());
 
         // The reader/writer are resolved by reflection against the real declarations, so the property
         // values are the widget's own state (that is what the annotations above guarantee).
@@ -659,7 +767,7 @@ int main() {
         CHECK(engine_device.engine().rects.size() == 1);
         CHECK(engine_device.engine().rects[0] == rect_t{ 0, 0, 4, 3 });  // not shifted here
         CHECK(engine_device.engine().last_state.translate() == point_t{ 10, 5 });
-        CHECK((engine_device.engine().last_state.dirty_flags() & engine_state_t::dirty_translate) != 0);
+        CHECK(bool(engine_device.engine().last_state.dirty_flags() & engine_state_t::dirty_flag::TRANSLATE));
         CHECK(engine_device.engine().ends == 1);
 
         // Glyph path, CPU fallback: the engine does not declare translate, so the painter shifts the
@@ -810,6 +918,396 @@ int main() {
             painter.end();
         }
         CHECK(region_is(reused, rect_t{ 0, 0, 2, 2 }, color_t::red_color()));
+    }
+
+        // ---- the geometry property (the layer's first STRUCT-typed property) ---------------
+        // item2d_t::geometry() is reflected exactly like a bool or an int property: readable,
+        // writable, and announced by geometry_changed(). This proves rect_t needs no special
+        // treatment from the property system.
+        {
+            widget_t subject;
+            const meta_property_t geometry_property = subject.meta_object()->property("geometry");
+            CHECK(geometry_property.is_valid());
+            CHECK(geometry_property.is_writable());
+            CHECK(geometry_property.name() == std::string_view("geometry"));
+
+            subject.set_geometry(rect_t{ 3, 4, 5, 6 });
+            const any_t reflected = geometry_property.read(subject);
+            CHECK(reflected.is_initialized());
+            CHECK(reflected.get<rect_t>() == (rect_t{ 3, 4, 5, 6 }));
+
+            // Writing through the reflection surface reaches the same setter.
+            CHECK(geometry_property.write(subject, any_t{ rect_t{ 7, 8, 9, 10 } }));
+            CHECK(subject.geometry() == (rect_t{ 7, 8, 9, 10 }));
+
+            // The property's notifier fires once per real change, with the new value.
+            int changes = 0;
+            rect_t last{};
+            subject.connect("geometry_changed(hwshqtb::gui::rect_t) const",
+                            [&changes, &last](rect_t value) {
+                                ++changes;
+                                last = value;
+                            });
+            subject.set_geometry(rect_t{ 1, 2, 3, 4 });
+            CHECK(changes == 1);
+            CHECK(last == (rect_t{ 1, 2, 3, 4 }));
+            subject.set_geometry(rect_t{ 1, 2, 3, 4 });   // not a real change
+            CHECK(changes == 1);
+        }
+
+    // ---- the input-session properties: focus_policy stays on the item, focused / hovered are
+    //      the WIDGET's presentation state ------------------------------------------------
+    // focus_policy is item state (every focus station has one; the Tab chain uses it). focused and
+    // hovered moved to widget_t: hover is a 2D control's presentation state, and focus is the visual
+    // copy of the session focus that a focus ring paints. Each is a plain reflected property (not a
+    // USER property): the getter is the read end, the notifier announces exactly one real change,
+    // and the `focused` write end is a COMMAND that goes through the focus authority.
+    {
+        widget_t subject;
+        const meta_object_t* const meta = subject.meta_object();
+
+        // ---- focus_policy: enum-typed property, read/write/notify ----
+        const meta_property_t policy_property = meta->property("focus_policy");
+        CHECK(policy_property.is_valid());
+        CHECK(policy_property.is_writable());
+        CHECK(policy_property.is_notifiable());
+        CHECK(policy_property.name() == std::string_view("focus_policy"));
+        CHECK(policy_property.read(subject).get<focus_policy_enum>() == focus_policy_enum::NO_FOCUS);
+        CHECK(policy_property.write(subject, any_t{ focus_policy_enum::TAB_FOCUS }));
+        CHECK(subject.focus_policy() == focus_policy_enum::TAB_FOCUS);
+        int policy_changes = 0;
+        focus_policy_enum last_policy = focus_policy_enum::NO_FOCUS;
+        subject.connect("focus_policy_changed(hwshqtb::ui::focus_policy_enum) const",
+                        [&policy_changes, &last_policy](focus_policy_enum policy) {
+                            ++policy_changes;
+                            last_policy = policy;
+                        });
+        subject.set_focus_policy(focus_policy_enum::STRONG_FOCUS);
+        CHECK(policy_changes == 1);
+        CHECK(last_policy == focus_policy_enum::STRONG_FOCUS);
+        subject.set_focus_policy(focus_policy_enum::STRONG_FOCUS); // not a real change
+        CHECK(policy_changes == 1);
+
+        // ---- focused: the visual copy, whose write end is the focus COMMAND ----
+        // The session focus is the authority's; the widget keeps only the copy a focus ring paints.
+        // Writing the reflected property is a focus REQUEST (set_focused() -> set_focus() /
+        // clear_focus()), never a flag flip: the state changes only when the authority really moves
+        // its focus cursor and dispatches the focused_event this widget mirrors.
+        widget_t& root = *new widget_t;
+        root.set_geometry(rect_t{ 0, 0, 200, 100 });
+        world_t world;
+        world.add_item(&root);
+        widget_t& focused_subject = *new widget_t{ &root };
+        focused_subject.set_geometry(rect_t{ 0, 0, 100, 40 });
+        focused_subject.set_focus_policy(focus_policy_enum::STRONG_FOCUS);
+        const meta_property_t focused_property = focused_subject.meta_object()->property("focused");
+        CHECK(focused_property.is_valid());
+        CHECK(focused_property.is_writable());
+        CHECK(focused_property.is_notifiable());
+        CHECK(focused_property.name() == std::string_view("focused"));
+        CHECK(!focused_property.read(focused_subject).get<bool>());
+        int focus_changes = 0;
+        bool last_focused = false;
+        focused_subject.connect("focused_changed(bool) const",
+                                [&focus_changes, &last_focused](bool focused) {
+                                    ++focus_changes;
+                                    last_focused = focused;
+                                });
+        // Writing true asks the authority, which really moves the session focus: the state follows
+        // BECAUSE the focus moved, not because a flag was set.
+        CHECK(focused_property.write(focused_subject, any_t(true)));
+        CHECK(world.focus_item() == &focused_subject);
+        CHECK(focused_subject.focused());
+        CHECK(focus_changes == 1);
+        CHECK(last_focused);
+        // Writing false is the clear request: the session focus really moves away.
+        CHECK(focused_property.write(focused_subject, any_t(false)));
+        CHECK(world.focus_item() == nullptr);
+        CHECK(!focused_subject.focused());
+        CHECK(focus_changes == 2);
+        CHECK(!last_focused);
+        CHECK(focused_property.write(focused_subject, any_t(false))); // not a real change
+        CHECK(focus_changes == 2);
+
+        // ---- hovered: read/write/notify ----
+        subject.set_geometry(rect_t{ 0, 0, 100, 40 });
+        subject.clear_damage();
+        const meta_property_t hovered_property = meta->property("hovered");
+        CHECK(hovered_property.is_valid());
+        CHECK(hovered_property.is_writable());
+        CHECK(hovered_property.is_notifiable());
+        CHECK(hovered_property.name() == std::string_view("hovered"));
+        CHECK(!hovered_property.read(subject).get<bool>());
+        int hover_changes = 0;
+        bool last_hovered = false;
+        subject.connect("hovered_changed(bool) const",
+                        [&hover_changes, &last_hovered](bool hovered) {
+                            ++hover_changes;
+                            last_hovered = hovered;
+                        });
+        CHECK(hovered_property.write(subject, any_t(true)));
+        CHECK(subject.hovered());
+        CHECK(hover_changes == 1);
+        CHECK(last_hovered);
+        CHECK(!subject.damage().is_empty()); // the change requested a repaint
+        subject.clear_damage();
+        subject.set_hovered(true); // not a real change
+        CHECK(subject.damage().is_empty());
+        CHECK(hover_changes == 1);
+        // The authority reports a hover change by dispatching a hovered_event_t; the default
+        // handler routes it into set_hovered(), so the same state + signal + repaint path runs.
+        ::hwshqtb::ui::hovered_event_t leave{ false };
+        CHECK(subject.event(&leave));
+        CHECK(!subject.hovered());
+        CHECK(hover_changes == 2);
+        CHECK(!last_hovered);
+        CHECK(!subject.damage().is_empty());
+
+        // ---- the focus request channel: an item asks the nearest world ----
+        // The request is the item_t::set_focused() command walking the ITEM parent chain to the
+        // nearest ui::world_t; the world arbitrates and dispatches the focused_event the visual copy
+        // is written from. This is the same path every retained tree takes.
+        {
+            widget_t& request_root = *new widget_t;
+            widget_t& asking = *new widget_t{ &request_root };
+            asking.set_focus_policy(focus_policy_enum::STRONG_FOCUS);
+            world_t request_world;
+            request_world.add_item(&request_root);
+            CHECK(request_world.focus_item() == nullptr);
+            asking.set_focused(true);
+            CHECK(request_world.focus_item() == &asking);
+            CHECK(asking.focused());
+            asking.set_focused(false);
+            CHECK(request_world.focus_item() == nullptr);
+            CHECK(!asking.focused());
+        }
+
+        // No world installed: the request goes nowhere, so the command is a documented no-op.
+        {
+            widget_t unhandled;
+            unhandled.set_focus_policy(focus_policy_enum::STRONG_FOCUS);
+            unhandled.set_focused(true);
+            CHECK(!unhandled.focused());
+        }
+    }
+
+    // ---- the six size / layout properties of item2d_t ------------------------------------
+    // minimum_size / maximum_size / stretch / opaque / horizontal_policy / vertical_policy are stored
+    // item2d_t state, so each is a plain reflected property (not a USER property): the getter is the
+    // read end, the setter the write end, and the notifier announces exactly one real change carrying
+    // the new value. The struct-typed ones prove extent_t needs no special treatment, like rect_t.
+    {
+        widget_t subject;
+        const meta_object_t* const meta = subject.meta_object();
+
+        // None of the six is a USER property: they are ordinary stored state, not the "per-frame user
+        // operation result" the USER slot is reserved for.
+        for (const std::string_view name : { std::string_view("minimum_size"),
+                                             std::string_view("maximum_size"),
+                                             std::string_view("stretch"),
+                                             std::string_view("opaque"),
+                                             std::string_view("horizontal_policy"),
+                                             std::string_view("vertical_policy") }) {
+            CHECK(!meta->property(name).is_user());
+        }
+
+        int minimum_changes = 0;
+        int maximum_changes = 0;
+        int stretch_changes = 0;
+        int opaque_changes = 0;
+        int horizontal_changes = 0;
+        int vertical_changes = 0;
+        extent_t last_minimum{};
+        extent_t last_maximum{};
+        int last_stretch = -1;
+        bool last_opaque = false;
+        size_policy_enum last_horizontal = size_policy_enum::FIXED;
+        size_policy_enum last_vertical = size_policy_enum::FIXED;
+        subject.connect("minimum_size_changed(hwshqtb::gui::extent_t) const",
+                        [&minimum_changes, &last_minimum](extent_t value) {
+                            ++minimum_changes;
+                            last_minimum = value;
+                        });
+        subject.connect("maximum_size_changed(hwshqtb::gui::extent_t) const",
+                        [&maximum_changes, &last_maximum](extent_t value) {
+                            ++maximum_changes;
+                            last_maximum = value;
+                        });
+        subject.connect("stretch_changed(int) const",
+                        [&stretch_changes, &last_stretch](int value) {
+                            ++stretch_changes;
+                            last_stretch = value;
+                        });
+        subject.connect("opaque_changed(bool) const",
+                        [&opaque_changes, &last_opaque](bool value) {
+                            ++opaque_changes;
+                            last_opaque = value;
+                        });
+        subject.connect("horizontal_policy_changed(hwshqtb::ui::size_policy_enum) const",
+                        [&horizontal_changes, &last_horizontal](size_policy_enum policy) {
+                            ++horizontal_changes;
+                            last_horizontal = policy;
+                        });
+        subject.connect("vertical_policy_changed(hwshqtb::ui::size_policy_enum) const",
+                        [&vertical_changes, &last_vertical](size_policy_enum policy) {
+                            ++vertical_changes;
+                            last_vertical = policy;
+                        });
+
+        // ---- minimum_size: struct-typed property, read/write/notify ----
+        {
+            const meta_property_t property = meta->property("minimum_size");
+            CHECK(property.is_valid());
+            CHECK(property.is_writable());
+            CHECK(property.is_notifiable());
+            CHECK(property.name() == std::string_view("minimum_size"));
+            CHECK(meta->signal("minimum_size_changed(hwshqtb::gui::extent_t) const").is_valid());
+            CHECK(property.read(subject).get<extent_t>() == (extent_t{}));
+            // The reflected write reaches the same setter; a negative component is clamped there.
+            CHECK(property.write(subject, any_t{ extent_t{ 30, 20 } }));
+            CHECK(subject.minimum_size() == (extent_t{ 30, 20 }));
+            CHECK(minimum_changes == 1);
+            CHECK(last_minimum == (extent_t{ 30, 20 }));
+            CHECK(property.read(subject).get<extent_t>() == (extent_t{ 30, 20 }));
+            subject.set_minimum_size(extent_t{ 30, 20 }); // not a real change: no second signal
+            CHECK(minimum_changes == 1);
+            subject.set_minimum_size(extent_t{ -5, 7 });  // real change, clamped to {0, 7}
+            CHECK(subject.minimum_size() == (extent_t{ 0, 7 }));
+            CHECK(minimum_changes == 2);
+            CHECK(last_minimum == (extent_t{ 0, 7 }));
+        }
+
+        // ---- maximum_size: struct-typed property, read/write/notify ----
+        {
+            const meta_property_t property = meta->property("maximum_size");
+            CHECK(property.is_valid());
+            CHECK(property.is_writable());
+            CHECK(property.is_notifiable());
+            CHECK(property.name() == std::string_view("maximum_size"));
+            CHECK(meta->signal("maximum_size_changed(hwshqtb::gui::extent_t) const").is_valid());
+            // The minimum installed above never exceeded the (unbounded) default maximum, so the
+            // upper bound is still unbounded_extent: minimum_size() <= maximum_size() holds.
+            CHECK(property.read(subject).get<extent_t>() == ::hwshqtb::ui::unbounded_extent);
+            CHECK(property.write(subject, any_t{ extent_t{ 40, 50 } }));
+            CHECK(subject.maximum_size() == (extent_t{ 40, 50 }));
+            CHECK(maximum_changes == 1);
+            CHECK(last_maximum == (extent_t{ 40, 50 }));
+            CHECK(property.read(subject).get<extent_t>() == (extent_t{ 40, 50 }));
+            subject.set_maximum_size(extent_t{ 40, 50 }); // not a real change: no second signal
+            CHECK(maximum_changes == 1);
+            subject.set_maximum_size(extent_t{ 10, 3 });  // the cap lowers the height minimum to 3
+            CHECK(subject.maximum_size() == (extent_t{ 10, 3 }));
+            CHECK(subject.minimum_size() == (extent_t{ 0, 3 }));
+            CHECK(maximum_changes == 2);
+            CHECK(last_maximum == (extent_t{ 10, 3 }));
+        }
+
+        // ---- stretch: a plain int property, read/write/notify ----
+        {
+            const meta_property_t property = meta->property("stretch");
+            CHECK(property.is_valid());
+            CHECK(property.is_writable());
+            CHECK(property.is_notifiable());
+            CHECK(property.name() == std::string_view("stretch"));
+            CHECK(meta->signal("stretch_changed(int) const").is_valid());
+            CHECK(property.read(subject).get<int>() == 0);
+            CHECK(property.write(subject, any_t{ 4 }));
+            CHECK(subject.stretch() == 4);
+            CHECK(stretch_changes == 1);
+            CHECK(last_stretch == 4);
+            CHECK(property.read(subject).get<int>() == 4);
+            subject.set_stretch(4);  // not a real change: no second signal
+            CHECK(stretch_changes == 1);
+            subject.set_stretch(-5); // clamped to 0, which IS a change (4 -> 0)
+            CHECK(subject.stretch() == 0);
+            CHECK(stretch_changes == 2);
+            CHECK(last_stretch == 0);
+        }
+
+        // ---- opaque: bool property (its read end is opaque()) ----
+        {
+            const meta_property_t property = meta->property("opaque");
+            CHECK(property.is_valid());
+            CHECK(property.is_writable());
+            CHECK(property.is_notifiable());
+            CHECK(property.name() == std::string_view("opaque"));
+            CHECK(meta->signal("opaque_changed(bool) const").is_valid());
+            CHECK(!property.read(subject).get<bool>());
+            CHECK(property.write(subject, any_t(true)));
+            CHECK(subject.opaque());
+            CHECK(opaque_changes == 1);
+            CHECK(last_opaque);
+            CHECK(property.read(subject).get<bool>());
+            subject.set_opaque(true); // not a real change: no second signal
+            CHECK(opaque_changes == 1);
+            subject.set_opaque(false);
+            CHECK(!subject.opaque());
+            CHECK(opaque_changes == 2);
+            CHECK(!last_opaque);
+        }
+
+        // ---- horizontal_policy: enum-typed property with its own single-axis write end ----
+        {
+            const meta_property_t property = meta->property("horizontal_policy");
+            CHECK(property.is_valid());
+            CHECK(property.is_writable());
+            CHECK(property.is_notifiable());
+            CHECK(property.name() == std::string_view("horizontal_policy"));
+            CHECK(meta->signal("horizontal_policy_changed(hwshqtb::ui::size_policy_enum) const").is_valid());
+            CHECK(property.read(subject).get<size_policy_enum>() == size_policy_enum::PREFERRED);
+            CHECK(property.write(subject, any_t{ size_policy_enum::EXPANDING }));
+            CHECK(subject.horizontal_policy() == size_policy_enum::EXPANDING);
+            CHECK(subject.vertical_policy() == size_policy_enum::PREFERRED); // the other axis is untouched
+            CHECK(horizontal_changes == 1);
+            CHECK(last_horizontal == size_policy_enum::EXPANDING);
+            CHECK(property.read(subject).get<size_policy_enum>() == size_policy_enum::EXPANDING);
+            subject.set_horizontal_policy(size_policy_enum::EXPANDING); // not a real change
+            CHECK(horizontal_changes == 1);
+            subject.set_horizontal_policy(size_policy_enum::FIXED);
+            CHECK(horizontal_changes == 2);
+            CHECK(last_horizontal == size_policy_enum::FIXED);
+        }
+
+        // ---- vertical_policy: enum-typed property with its own single-axis write end ----
+        {
+            const meta_property_t property = meta->property("vertical_policy");
+            CHECK(property.is_valid());
+            CHECK(property.is_writable());
+            CHECK(property.is_notifiable());
+            CHECK(property.name() == std::string_view("vertical_policy"));
+            CHECK(meta->signal("vertical_policy_changed(hwshqtb::ui::size_policy_enum) const").is_valid());
+            CHECK(property.read(subject).get<size_policy_enum>() == size_policy_enum::PREFERRED);
+            CHECK(property.write(subject, any_t{ size_policy_enum::EXPANDING }));
+            CHECK(subject.vertical_policy() == size_policy_enum::EXPANDING);
+            CHECK(subject.horizontal_policy() == size_policy_enum::FIXED); // the other axis is untouched
+            CHECK(vertical_changes == 1);
+            CHECK(last_vertical == size_policy_enum::EXPANDING);
+            CHECK(property.read(subject).get<size_policy_enum>() == size_policy_enum::EXPANDING);
+            subject.set_vertical_policy(size_policy_enum::EXPANDING); // not a real change
+            CHECK(vertical_changes == 1);
+            subject.set_vertical_policy(size_policy_enum::FIXED);
+            CHECK(vertical_changes == 2);
+            CHECK(last_vertical == size_policy_enum::FIXED);
+        }
+
+        // ---- set_size_policy(): the compound convenience writes both properties at once ----
+        {
+            // Both axes really change: each property announces itself exactly once.
+            subject.set_size_policy(size_policy_enum::EXPANDING, size_policy_enum::EXPANDING);
+            CHECK(subject.horizontal_policy() == size_policy_enum::EXPANDING);
+            CHECK(subject.vertical_policy() == size_policy_enum::EXPANDING);
+            CHECK(horizontal_changes == 3);
+            CHECK(vertical_changes == 3);
+            // The same pair again: neither axis changed, so neither signal fires.
+            subject.set_size_policy(size_policy_enum::EXPANDING, size_policy_enum::EXPANDING);
+            CHECK(horizontal_changes == 3);
+            CHECK(vertical_changes == 3);
+            // One axis changed: only that axis announces.
+            subject.set_size_policy(size_policy_enum::EXPANDING, size_policy_enum::FIXED);
+            CHECK(subject.vertical_policy() == size_policy_enum::FIXED);
+            CHECK(horizontal_changes == 3);
+            CHECK(vertical_changes == 4);
+        }
     }
 
     if (g_failures == 0) {

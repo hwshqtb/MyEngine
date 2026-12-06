@@ -7,14 +7,14 @@
 
 using namespace hwshqtb::metaobject;
 
-struct bad_required_hidden : object_t {
+struct bad_required_hidden_t : object_t {
     OBJECT
 public:
     [[= make_property("x", "", "", "", property_trait_t{ property_trait_flag::REQUIRED } | property_trait_flag::HIDDEN)]]
     int x() const { return 0; }
 };
-META_OBJECT(bad_required_hidden);
+META_OBJECT(bad_required_hidden_t);
 
 int main() {
-    (void)bad_required_hidden::static_meta_object.class_name();
+    (void)bad_required_hidden_t::static_meta_object.class_name();
 }

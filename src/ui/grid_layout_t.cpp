@@ -18,7 +18,7 @@ namespace hwshqtb::ui {
         }
     }
 
-    void grid_layout_t::add(item_t* item, int row, int column, int row_span, int column_span) {
+    void grid_layout_t::add(item2d_t* item, int row, int column, int row_span, int column_span) {
         if (item == nullptr) {
             return;
         }
@@ -52,7 +52,7 @@ namespace hwshqtb::ui {
         int columns = 0;
         for (const entry_t& entry : _entries) {
             ::hwshqtb::metaobject::object_t* const object = entry.item.data();
-            if (object == nullptr || !object->is_item()) {
+            if (object == nullptr) {
                 continue; // a dead entry contributes nothing (apply() prunes it)
             }
             rows = std::max(rows, entry.row + entry.row_span);
@@ -66,10 +66,10 @@ namespace hwshqtb::ui {
         std::vector<int> row_extents(static_cast<std::size_t>(rows), 0);
         for (const entry_t& entry : _entries) {
             ::hwshqtb::metaobject::object_t* const object = entry.item.data();
-            if (object == nullptr || !object->is_item()) {
+            if (object == nullptr) {
                 continue;
             }
-            const item_t* const item = static_cast<const item_t*>(object);
+            const item2d_t* const item = static_cast<const item2d_t*>(object);
             // The effective triple, never the bare opinion: a hard constraint has to reach the grid.
             const ::hwshqtb::gui::extent_t extent =
                 minimum ? item->effective_minimum_size() : item->effective_size_hint();
@@ -106,12 +106,10 @@ namespace hwshqtb::ui {
 
     void grid_layout_t::apply(widget_t& parent, ::hwshqtb::gui::rect_t area) {
         (void)parent;
-        // object_pointer_t nulls with its target: a destroyed item simply loses its cell. A non-item
-        // object cannot be placed either (add() only accepts items; this is the defensive check that
-        // makes the static_cast below valid).
+        // object_pointer_t nulls with its target: a destroyed item simply loses its cell. add() only
+        // accepts 2D items, so a live entry is always one.
         std::erase_if(_entries, [](const entry_t& entry) {
-            ::hwshqtb::metaobject::object_t* const object = entry.item.data();
-            return object == nullptr || !object->is_item();
+            return entry.item.data() == nullptr;
         });
         if (_entries.empty()) {
             return;
@@ -149,7 +147,7 @@ namespace hwshqtb::ui {
         std::vector<int> row_weights(static_cast<std::size_t>(rows), 0);
 
         for (const entry_t& entry : _entries) {
-            item_t* const item = static_cast<item_t*>(entry.item.data());
+            item2d_t* const item = static_cast<item2d_t*>(entry.item.data());
             const bool fixed = item->has_fixed_size();
             // The layout asks the effective triple, never size_hint(): the hard constraint wins.
             const ::hwshqtb::gui::extent_t hint = item->effective_size_hint();
@@ -195,20 +193,8 @@ namespace hwshqtb::ui {
             }
         }
 
-        for (int column = 0; column < columns; ++column) {
-            const std::size_t index = static_cast<std::size_t>(column);
-            // Every entry contributes min <= hint <= max to the same line, so the aggregated bounds
-            // stay ordered; the max() only guards against a line whose bounds came from two entries.
-            column_maximums[index] = std::max(column_maximums[index], column_minimums[index]);
-            column_hints[index] = std::max(column_hints[index], column_minimums[index]);
-            column_hints[index] = std::min(column_hints[index], column_maximums[index]);
-        }
-        for (int row = 0; row < rows; ++row) {
-            const std::size_t index = static_cast<std::size_t>(row);
-            row_maximums[index] = std::max(row_maximums[index], row_minimums[index]);
-            row_hints[index] = std::max(row_hints[index], row_minimums[index]);
-            row_hints[index] = std::min(row_hints[index], row_maximums[index]);
-        }
+        // Every entry contributes min <= hint <= max to the same line, so the aggregated bounds are
+        // already ordered: resolve_extents() requires exactly that (minimums[i] in [0, maximums[i]]).
 
         std::vector<int> column_sizes(static_cast<std::size_t>(columns), 0);
         std::vector<int> row_sizes(static_cast<std::size_t>(rows), 0);
@@ -237,7 +223,7 @@ namespace hwshqtb::ui {
             for (int row = entry.row; row < entry.row + entry.row_span; ++row) {
                 cell_height += row_sizes[static_cast<std::size_t>(row)];
             }
-            item_t* const item = static_cast<item_t*>(entry.item.data());
+            item2d_t* const item = static_cast<item2d_t*>(entry.item.data());
             const ::hwshqtb::gui::rect_t cell{
                 column_lefts[static_cast<std::size_t>(entry.column)],
                 row_tops[static_cast<std::size_t>(entry.row)],

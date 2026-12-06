@@ -121,10 +121,8 @@ namespace hwshqtb::metaobject {
         /// @note This is the single place the "would deadlock" / "no thread affinity" rules live, so
         ///       meta_object_t::invoke and meta_method_t::invoke cannot drift apart.
         /// @note Whether the call carries a return value plays NO part here: a Queued call may carry
-        ///       one now. The event holds the caller's storage and fills it when it runs, so there is
-        ///       nothing to refuse — the "no return channel" rule was removed (it was really a
-        ///       lifetime hazard, and the call-side contract answers it: the slot must outlive the
-        ///       event).
+        ///       one. The event holds the caller's storage and fills it when it runs, so there is
+        ///       nothing to refuse: the call-side contract is that the slot must outlive the event.
         HWSHQTB_EXPORT invoke_dispatch_enum resolve_invoke(connection_type_t type, const object_t* target,
             std::string_view signature);
 
@@ -837,7 +835,7 @@ namespace hwshqtb::metaobject {
                 return ret;
             }
             // The slot the thunk writes into: declared only, of the row's return type. For a void row
-            // (or an unnamed handle) there is no slot: params[0] stays null, as it always was.
+            // (or an unnamed handle) there is no slot: params[0] stays null.
             ret = declare_return_slot();
             void* const slot = ret.is_valid() ? &ret : nullptr;
             // params[0] AND the event's return slot are this one storage: a value row writes there on

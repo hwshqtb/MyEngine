@@ -269,7 +269,7 @@ query_target_t : query_iface_t {
     query_target_t() = default;
     explicit query_target_t(int) { }
 
-    enum struct Mode { None = 0, Fast = 1 };
+    enum struct mode_enum { None = 0, Fast = 1 };
 
     [[= make_property("value")]] int value() const { return 0; }
 
@@ -295,7 +295,7 @@ consteval bool query_surface_is_a_constant_expression() {
         && query_table.find_method("ping( int)") == index_npos
         && query_table.find_constructor("query_target_t(int)") != index_npos
         && query_table.find_property("value") != index_npos
-        && query_table.find_enum("Mode") != index_npos
+        && query_table.find_enum("mode_enum") != index_npos
         && query_table.find_class_info("author") != index_npos
         && query_table.find_interface("com.example.IQuery/1.0") != index_npos
         && std::string_view(query_table.method_at(query_table.find_method("ping(int)")).signature)
@@ -502,9 +502,9 @@ int main() {
     CHECK(f_volatile != index_npos);
     CHECK(f_cv != index_npos);
 
-    // The defect, stated against the only two rows that used to answer: call_target_t holds f() and
-    // f() const, and a volatile object must match NEITHER. The old rule matched both (it read the
-    // object as non-const), which is exactly the bug this section pins.
+    // The defect, stated against the only two rows that can answer: call_target_t holds f() and
+    // f() const, and a volatile object must match NEITHER. A rule that reads the object as non-const
+    // matches both, which is exactly what this section forbids.
     CHECK_NO_MATCH(table, table.resolve_method("f", no_arguments, volatile_lvalue_object));
 
     // Add f() volatile and it becomes the row a volatile object selects — uniquely, because this
@@ -610,9 +610,9 @@ int main() {
     CHECK(std::string_view(query_table.property_at(prop_slot).name) == "value");
     CHECK(query_table.find_property("missing") == index_npos);
 
-    const std::size_t enum_slot = query_table.find_enum("Mode");
+    const std::size_t enum_slot = query_table.find_enum("mode_enum");
     CHECK(enum_slot != index_npos);
-    CHECK(std::string_view(query_table.enum_at(enum_slot).name) == "Mode");
+    CHECK(std::string_view(query_table.enum_at(enum_slot).name) == "mode_enum");
     CHECK(query_table.find_enum("Missing") == index_npos);
 
     const std::size_t ci_slot = query_table.find_class_info("author");

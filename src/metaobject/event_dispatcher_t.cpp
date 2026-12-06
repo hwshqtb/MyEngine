@@ -1,4 +1,4 @@
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 
 #include <hwshqtb/metaobject/core_application.h>
 #include <hwshqtb/metaobject/object_t.h>
@@ -20,7 +20,7 @@
 namespace hwshqtb::metaobject {
     namespace {
         /// @brief Per-thread replacement installed through set_instance(); nullptr = the built-in one.
-        thread_local event_dispatcher* g_replacement = nullptr;
+        thread_local event_dispatcher_t* g_replacement = nullptr;
 
         /// @brief How long a round waits for a native message before returning (see wait_native()).
         constexpr std::chrono::milliseconds wait_slice{ 10 };
@@ -30,7 +30,7 @@ namespace hwshqtb::metaobject {
         /// The whole point of the layer split: the object model and the event semantics work without
         /// any window system. It pumps no native message and its wait returns at once, so a pure
         /// software simulation feeds the loop exclusively through post_event().
-        class software_event_dispatcher_t final: public event_dispatcher {
+        class software_event_dispatcher_t final: public event_dispatcher_t {
         public:
             software_event_dispatcher_t() = default;
             ~software_event_dispatcher_t() override = default;
@@ -49,13 +49,13 @@ namespace hwshqtb::metaobject {
         ///
         /// A guard so that **every** exit path flushes exactly once: the normal return, and the path
         /// taken when a handler or a native event filter throws out of the round.
-        class binding_flush_guard {
+        class binding_flush_guard_t {
         public:
-            binding_flush_guard() = default;
-            binding_flush_guard(const binding_flush_guard&) = delete;
-            binding_flush_guard& operator=(const binding_flush_guard&) = delete;
+            binding_flush_guard_t() = default;
+            binding_flush_guard_t(const binding_flush_guard_t&) = delete;
+            binding_flush_guard_t& operator=(const binding_flush_guard_t&) = delete;
 
-            ~binding_flush_guard() {
+            ~binding_flush_guard_t() {
                 // flush_bindings() already catches exceptions from recompute(); what can still
                 // escape is a user logging handler. A destructor must not let an exception escape.
                 try {
@@ -68,24 +68,24 @@ namespace hwshqtb::metaobject {
         };
 
         /// @brief Apply a phase's compression setting for exactly the phase's lifetime.
-        class event_compression_guard {
+        class event_compression_guard_t {
         public:
-            event_compression_guard(event_dispatcher& dispatcher, bool enabled):
+            event_compression_guard_t(event_dispatcher_t& dispatcher, bool enabled):
                 _dispatcher(dispatcher),
                 _previous(dispatcher.event_compression()) {
                 _dispatcher.set_event_compression(enabled);
             }
 
-            ~event_compression_guard() {
+            ~event_compression_guard_t() {
                 _dispatcher.set_event_compression(_previous);
             }
 
-            event_compression_guard(const event_compression_guard&) = delete;
-            event_compression_guard& operator=(const event_compression_guard&) = delete;
+            event_compression_guard_t(const event_compression_guard_t&) = delete;
+            event_compression_guard_t& operator=(const event_compression_guard_t&) = delete;
 
         private:
             /// @brief The dispatcher whose setting is restored.
-            event_dispatcher& _dispatcher;
+            event_dispatcher_t& _dispatcher;
             /// @brief The setting to restore.
             bool _previous = false;
         };
@@ -115,16 +115,16 @@ namespace hwshqtb::metaobject {
         };
     }
 
-    event_dispatcher& event_dispatcher::instance() noexcept {
+    event_dispatcher_t& event_dispatcher_t::instance() noexcept {
         if (g_replacement != nullptr) {
             return *g_replacement;
         }
         // Never destroyed: safe to call even during static destruction (~object_t -> remove_object).
-        static thread_local event_dispatcher* dispatcher = new software_event_dispatcher_t();
+        static thread_local event_dispatcher_t* dispatcher = new software_event_dispatcher_t();
         return *dispatcher;
     }
 
-    event_dispatcher* event_dispatcher::instance(thread_t* thread) noexcept {
+    event_dispatcher_t* event_dispatcher_t::instance(thread_t* thread) noexcept {
         if (thread == nullptr) {
             return &instance();
         }
@@ -136,7 +136,7 @@ namespace hwshqtb::metaobject {
         return (data != nullptr) ? data->dispatcher : nullptr;
     }
 
-    void event_dispatcher::set_instance(event_dispatcher* replacement) noexcept {
+    void event_dispatcher_t::set_instance(event_dispatcher_t* replacement) noexcept {
         g_replacement = replacement;
         // The thread's thread_data_t caches the dispatcher so a FOREIGN thread can post into it
         // without touching this thread's thread-local storage. Keep the cache in step with the
@@ -145,22 +145,22 @@ namespace hwshqtb::metaobject {
         detail::thread_data_t::current().dispatcher = (replacement != nullptr) ? replacement : &instance();
     }
 
-    event_dispatcher* event_dispatcher::replacement() noexcept {
+    event_dispatcher_t* event_dispatcher_t::replacement() noexcept {
         return g_replacement;
     }
 
-    bool event_dispatcher::pump_system_events() {
+    bool event_dispatcher_t::pump_system_events() {
         // The platform owns the native message type and delivers every message it obtains to the
         // installed filters (filter_native_message()), so the base never sees a raw message and only
         // decides poll vs. wait.
         return fetch_native();
     }
 
-    void event_dispatcher::wait_system_events() {
+    void event_dispatcher_t::wait_system_events() {
         wait_native(wait_slice);
     }
 
-    bool event_dispatcher::filter_native_message(void* message) {
+    bool event_dispatcher_t::filter_native_message(void* message) {
         if (_native_filters.empty()) {
             return false;
         }
@@ -175,7 +175,7 @@ namespace hwshqtb::metaobject {
         return false;
     }
 
-    bool event_dispatcher::deferred_delete_held(const deferred_delete_event_t& deferred) noexcept {
+    bool event_dispatcher_t::deferred_delete_held(const deferred_delete_event_t& deferred) noexcept {
         // The loop level is a per-thread nesting depth (event_loop_t::loop_level()), so it only means
         // something on the thread that recorded it. A cross-thread DeferredDelete has no enclosing
         // loop of the poster to wait for, so its level is ignored.
@@ -183,7 +183,7 @@ namespace hwshqtb::metaobject {
             && event_loop_t::loop_level() < deferred.loop_level();
     }
 
-    bool event_dispatcher::dispatch_one(const entry& item, process_events_type_t flags) {
+    bool event_dispatcher_t::dispatch_one(const entry_t& item, process_events_type_t flags) {
         if (item.event == nullptr) {
             return true; // empty entry: treated as already consumed
         }
@@ -246,10 +246,53 @@ namespace hwshqtb::metaobject {
         return true;
     }
 
-    bool event_dispatcher::process_events(process_events_type_t flags) {
+    bool event_dispatcher_t::take_front(entry_t& item) {
+        std::scoped_lock lock(_mutex);
+        if (_queue.empty()) {
+            return false;
+        }
+        item = std::move(_queue.front());
+        _queue.pop_front();
+        return true;
+    }
+
+    void event_dispatcher_t::requeue(entry_t item) {
+        std::scoped_lock lock(_mutex);
+        _queue.push_back(item);
+    }
+
+    bool event_dispatcher_t::take_matching(entry_t& item, std::size_t& cursor,
+                                           object_t* receiver, event_type_enum type) {
+        std::scoped_lock lock(_mutex);
+        while (cursor < _queue.size()) {
+            const entry_t& candidate = _queue[cursor];
+            const bool match = (receiver == nullptr || candidate.receiver == receiver)
+                && (type == event_type_enum::NONE
+                    || (candidate.event != nullptr && candidate.event->type() == type));
+            if (!match) {
+                ++cursor;
+                continue;
+            }
+            // A DeferredDelete whose loop level has not been reached yet must stay in the queue — do
+            // not take it here, otherwise requeueing it would spin forever. deferred_delete_held()
+            // keeps the level rule on the posting thread only, so a cross-thread request is taken and
+            // dispatched in this round.
+            if (candidate.event != nullptr && candidate.event->type() == event_type_enum::DEFERRED_DELETE
+                && deferred_delete_held(*static_cast<const deferred_delete_event_t*>(candidate.event))) {
+                ++cursor;
+                continue;
+            }
+            item = candidate; // take the value first: the reference dies on erase
+            _queue.erase(_queue.begin() + static_cast<std::ptrdiff_t>(cursor));
+            return true;
+        }
+        return false;
+    }
+
+    bool event_dispatcher_t::process_events(process_events_type_t flags) {
         // The round's last act is flush_bindings(). The guard is created before any work so that
         // every return (and an exception from a handler) flushes exactly once.
-        binding_flush_guard binding_flush;
+        binding_flush_guard_t binding_flush;
 
         // Clear-on-entry semantics: a wake that arrives before a round starts is not carried into
         // it. Atomic because wake_up() may run on another thread.
@@ -281,17 +324,8 @@ namespace hwshqtb::metaobject {
             remaining = _queue.size();
         }
         while (remaining > 0 && !_interrupted.load(std::memory_order_relaxed)) {
-            entry item;
-            bool have = false;
-            {
-                std::scoped_lock lock(_mutex);
-                if (!_queue.empty()) {
-                    item = std::move(_queue.front());
-                    _queue.pop_front();
-                    have = true;
-                }
-            }
-            if (!have) {
+            entry_t item;
+            if (!take_front(item)) {
                 break;
             }
             --remaining;
@@ -299,14 +333,13 @@ namespace hwshqtb::metaobject {
                 delivered = true;
             }
             else {
-                std::scoped_lock lock(_mutex);
-                _queue.push_back(item);
+                requeue(std::move(item));
             }
         }
         return delivered;
     }
 
-    void event_dispatcher::fire_due_timers() {
+    void event_dispatcher_t::fire_due_timers() {
         const auto now = std::chrono::steady_clock::now();
         std::vector<timer_entry_t> due;
         {
@@ -331,7 +364,7 @@ namespace hwshqtb::metaobject {
         }
     }
 
-    void event_dispatcher::compact_posted_events() {
+    void event_dispatcher_t::compact_posted_events() {
         std::scoped_lock lock(_mutex);
         std::map<pending_key_t, event_t*> first_pending;
         for (auto it = _queue.begin(); it != _queue.end();) {
@@ -360,16 +393,16 @@ namespace hwshqtb::metaobject {
         }
     }
 
-    bool event_dispatcher::process_phase(process_events_type_t flags, const event_phase_t& phase) {
+    bool event_dispatcher_t::process_phase(process_events_type_t flags, const event_phase_t& phase) {
         // The phase policy owns compression only for this call: every exit path restores the setting
         // that was in force before it. merge=false therefore also suppresses a globally enabled
         // compression for the duration of the phase. Declared BEFORE the flush guard so its setting
         // is still in force when the phase's binding flush runs at the end.
-        event_compression_guard compression_guard(*this, phase.merge);
+        event_compression_guard_t compression_guard(*this, phase.merge);
 
         // The phase is one round of work as far as bindings are concerned: flush exactly once, on
         // every exit path (including an exception from a handler).
-        binding_flush_guard binding_flush;
+        binding_flush_guard_t binding_flush;
 
         // Clear-on-entry semantics, same as process_events(): a wake that arrived before the phase
         // is not carried into it.
@@ -400,56 +433,47 @@ namespace hwshqtb::metaobject {
         }
 
         // (3) The dispatch set is the queue as it is NOW. Events posted by a handler later belong to
-        //     the next phase; the PAINT rule below makes that explicit for paints, whose interleaving
-        //     would otherwise cause extra frames.
+        //     the next phase; the paint_last rule below makes that explicit for frame requests, whose
+        //     interleaving would otherwise paint an intermediate state.
         std::size_t remaining = 0;
-        std::vector<const event_t*> phase_paints;
+        std::vector<const event_t*> phase_frame_requests;
         {
             std::scoped_lock lock(_mutex);
             remaining = _queue.size();
             if (phase.paint_last) {
-                phase_paints.reserve(remaining);
-                for (const entry& item : _queue) {
-                    if (item.event != nullptr && item.event->type() == event_type_enum::PAINT) {
-                        phase_paints.push_back(item.event);
+                phase_frame_requests.reserve(remaining);
+                for (const entry_t& item : _queue) {
+                    if (item.event != nullptr && item.event->type() == event_type_enum::UPDATE_REQUEST) {
+                        phase_frame_requests.push_back(item.event);
                     }
                 }
             }
         }
 
         std::size_t dispatched = 0;
-        std::deque<entry> deferred_paints;
+        std::deque<entry_t> deferred_frame_requests;
 
-        // (4) First pass: everything except the paints pending at the phase start.
+        // (4) First pass: everything except the frame requests pending at the phase start.
         while (remaining > 0 && dispatched < phase.max_events
             && std::chrono::steady_clock::now() < deadline
             && !_interrupted.load(std::memory_order_relaxed)) {
-            entry item;
-            bool have = false;
-            {
-                std::scoped_lock lock(_mutex);
-                if (!_queue.empty()) {
-                    item = std::move(_queue.front());
-                    _queue.pop_front();
-                    have = true;
-                }
-            }
-            if (!have) {
+            entry_t item;
+            if (!take_front(item)) {
                 break;
             }
             --remaining;
 
             if (phase.paint_last && item.event != nullptr
-                && item.event->type() == event_type_enum::PAINT) {
-                const bool pending_at_start = std::find(phase_paints.begin(), phase_paints.end(),
-                    static_cast<const event_t*>(item.event)) != phase_paints.end();
+                && item.event->type() == event_type_enum::UPDATE_REQUEST) {
+                const bool pending_at_start = std::find(phase_frame_requests.begin(),
+                    phase_frame_requests.end(),
+                    static_cast<const event_t*>(item.event)) != phase_frame_requests.end();
                 if (pending_at_start) {
-                    deferred_paints.push_back(item);
+                    deferred_frame_requests.push_back(item);
                 }
                 else {
-                    // update() from a handler: the next phase owns this paint.
-                    std::scoped_lock lock(_mutex);
-                    _queue.push_back(item);
+                    // update() from a handler: the next phase owns this frame request.
+                    requeue(std::move(item));
                 }
                 continue;
             }
@@ -459,39 +483,36 @@ namespace hwshqtb::metaobject {
             }
             else {
                 // Excluded for this phase (input filter, deferred delete held, ...): next phase.
-                std::scoped_lock lock(_mutex);
-                _queue.push_back(item);
+                requeue(std::move(item));
             }
         }
 
-        // (5) Second pass: the paints that were pending when the phase started, last.
-        while (!deferred_paints.empty() && dispatched < phase.max_events
+        // (5) Second pass: the frame requests that were pending when the phase started, last.
+        while (!deferred_frame_requests.empty() && dispatched < phase.max_events
             && std::chrono::steady_clock::now() < deadline
             && !_interrupted.load(std::memory_order_relaxed)) {
-            entry item = std::move(deferred_paints.front());
-            deferred_paints.pop_front();
+            entry_t item = std::move(deferred_frame_requests.front());
+            deferred_frame_requests.pop_front();
             if (dispatch_one(item, flags)) {
                 ++dispatched;
             }
             else {
-                std::scoped_lock lock(_mutex);
-                _queue.push_back(item);
+                requeue(std::move(item));
             }
         }
 
-        // The cap or the budget ran out before the paint pass: leave the held paints for the next
-        // phase instead of exceeding the phase's bound.
-        while (!deferred_paints.empty()) {
-            entry item = std::move(deferred_paints.front());
-            deferred_paints.pop_front();
-            std::scoped_lock lock(_mutex);
-            _queue.push_back(item);
+        // The cap or the budget ran out before the frame-request pass: leave the held requests for the
+        // next phase instead of exceeding the phase's bound.
+        while (!deferred_frame_requests.empty()) {
+            entry_t item = std::move(deferred_frame_requests.front());
+            deferred_frame_requests.pop_front();
+            requeue(std::move(item));
         }
 
         return dispatched > 0;
     }
 
-    void event_dispatcher::post_event(object_t* receiver, event_t* event, event_priority_enum priority) {
+    void event_dispatcher_t::post_event(object_t* receiver, event_t* event, event_priority_enum priority) {
         if (event == nullptr) {
             return;
         }
@@ -500,15 +521,15 @@ namespace hwshqtb::metaobject {
             return;
         }
         // The event belongs to the receiver's thread, not to the poster's (Qt semantics).
-        event_dispatcher* target = this;
+        event_dispatcher_t* target = this;
         if (detail::thread_data_t* receiver_thread = receiver->thread_data(); receiver_thread != nullptr) {
-            event_dispatcher& other = receiver_thread->get_dispatcher();
+            event_dispatcher_t& other = receiver_thread->get_dispatcher();
             if (&other != this) {
                 target = &other;
             }
         }
 
-        entry item;
+        entry_t item;
         item.receiver = receiver;
         item.event = event;
         const int prio = static_cast<int>(priority);
@@ -516,6 +537,22 @@ namespace hwshqtb::metaobject {
 
         {
             std::scoped_lock lock(target->_mutex);
+            // Qt QApplication::compressEvent's UpdateRequest rule, which unlike the opt-in compression
+            // below applies ALWAYS: a receiver that already has an undispatched repaint request does
+            // not need another one, so the later event is dropped (the earlier one keeps its position,
+            // so the queued order between different event types is untouched). update() is built on
+            // this: every layer may ask for a frame as often as it likes and the loop still paints
+            // once.
+            if (event->type() == event_type_enum::UPDATE_REQUEST) {
+                for (const entry_t& pending : target->_queue) {
+                    if (pending.receiver == receiver && pending.event != nullptr
+                        && pending.event->type() == event_type_enum::UPDATE_REQUEST) {
+                        delete event;
+                        target->_compressed_event_count.fetch_add(1, std::memory_order_relaxed);
+                        return;
+                    }
+                }
+            }
             // Compression, following QCoreApplicationPrivate::compressEvent: the FIRST pending entry
             // with the same receiver, type and priority may absorb the new event. The receiver check
             // is essential - a resize for window A must not swallow window B's. The priority check
@@ -556,23 +593,23 @@ namespace hwshqtb::metaobject {
         }
     }
 
-    void event_dispatcher::set_event_compression(bool enabled) noexcept {
+    void event_dispatcher_t::set_event_compression(bool enabled) noexcept {
         _event_compression.store(enabled, std::memory_order_relaxed);
     }
 
-    bool event_dispatcher::event_compression() const noexcept {
+    bool event_dispatcher_t::event_compression() const noexcept {
         return _event_compression.load(std::memory_order_relaxed);
     }
 
-    std::size_t event_dispatcher::compressed_event_count() const noexcept {
+    std::size_t event_dispatcher_t::compressed_event_count() const noexcept {
         return _compressed_event_count.load(std::memory_order_relaxed);
     }
 
-    void event_dispatcher::post_event_without_receiver(event_t* event, event_priority_enum priority) {
+    void event_dispatcher_t::post_event_without_receiver(event_t* event, event_priority_enum priority) {
         if (event == nullptr) {
             return;
         }
-        entry item;
+        entry_t item;
         item.receiver = nullptr; // receiver-less: dispatch_one() places it on this thread
         item.event = event;
         item.priority = static_cast<int>(priority);
@@ -590,14 +627,14 @@ namespace hwshqtb::metaobject {
                 _queue.push_back(item);
             }
         }
-        if (&event_dispatcher::instance() != this) {
+        if (&event_dispatcher_t::instance() != this) {
             // Wake the receiving thread up so it picks the event up promptly. Never wake our own
             // dispatcher: that would make the current process_events() round return early.
             wake_up();
         }
     }
 
-    void event_dispatcher::install_native_event_filter_t(native_event_filter_t* filter) {
+    void event_dispatcher_t::install_native_event_filter_t(native_event_filter_t* filter) {
         if (filter == nullptr) {
             return;
         }
@@ -607,11 +644,11 @@ namespace hwshqtb::metaobject {
         _native_filters.push_back(filter);
     }
 
-    void event_dispatcher::remove_native_event_filter_t(native_event_filter_t* filter) {
+    void event_dispatcher_t::remove_native_event_filter_t(native_event_filter_t* filter) {
         std::erase(_native_filters, filter);
     }
 
-    int event_dispatcher::register_timer(object_t* receiver, int milliseconds, bool repeating) {
+    int event_dispatcher_t::register_timer(object_t* receiver, int milliseconds, bool repeating) {
         if (receiver == nullptr) {
             return 0;
         }
@@ -627,12 +664,12 @@ namespace hwshqtb::metaobject {
         return t.id;
     }
 
-    void event_dispatcher::unregister_timer(int timer_id) {
+    void event_dispatcher_t::unregister_timer(int timer_id) {
         std::scoped_lock lock(_mutex);
         std::erase_if(_timers, [timer_id](const timer_entry_t& t) { return t.id == timer_id; });
     }
 
-    void event_dispatcher::remove_timers_of(object_t* receiver) noexcept {
+    void event_dispatcher_t::remove_timers_of(object_t* receiver) noexcept {
         if (receiver == nullptr) {
             return;
         }
@@ -640,49 +677,19 @@ namespace hwshqtb::metaobject {
         std::erase_if(_timers, [receiver](const timer_entry_t& t) { return t.receiver == receiver; });
     }
 
-    void event_dispatcher::send_posted_events(object_t* receiver, event_type_enum type) {
-        std::size_t i = 0;
-        while (true) {
-            entry taken;
-            bool found = false;
-            {
-                std::scoped_lock lock(_mutex);
-                while (i < _queue.size()) {
-                    const entry& item = _queue[i];
-                    const bool match = (receiver == nullptr || item.receiver == receiver)
-                        && (type == event_type_enum::NONE
-                            || (item.event != nullptr && item.event->type() == type));
-                    if (!match) {
-                        ++i;
-                        continue;
-                    }
-                    // A DeferredDelete whose loop level has not been reached yet must stay in the
-                    // queue — do not take it here, otherwise requeueing it would spin forever.
-                    // deferred_delete_held() keeps the level rule on the posting thread only, so a
-                    // cross-thread request is taken and dispatched in this round.
-                    if (item.event != nullptr && item.event->type() == event_type_enum::DEFERRED_DELETE
-                        && deferred_delete_held(*static_cast<const deferred_delete_event_t*>(item.event))) {
-                        ++i;
-                        continue;
-                    }
-                    taken = item; // take the value first: the reference dies on erase
-                    _queue.erase(_queue.begin() + static_cast<std::ptrdiff_t>(i));
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                return;
-            }
+    void event_dispatcher_t::send_posted_events(object_t* receiver, event_type_enum type) {
+        std::size_t cursor = 0;
+        entry_t taken;
+        while (take_matching(taken, cursor, receiver, type)) {
             // Dispatch without holding the lock: the handler may post more events.
             dispatch_one(taken, process_events_type_flag::ALL_EVENTS);
-            // Do not advance i: after the erase the same index is the next entry.
+            // Do not advance the cursor: after the erase the same index is the next entry.
         }
     }
 
-    void event_dispatcher::remove_posted_events(object_t* receiver, event_type_enum type) {
+    void event_dispatcher_t::remove_posted_events(object_t* receiver, event_type_enum type) {
         std::scoped_lock lock(_mutex);
-        std::erase_if(_queue, [&](const entry& item) {
+        std::erase_if(_queue, [&](const entry_t& item) {
             const bool match = (receiver == nullptr || item.receiver == receiver)
                 && (type == event_type_enum::NONE
                     || (item.event != nullptr && item.event->type() == type));
@@ -693,7 +700,7 @@ namespace hwshqtb::metaobject {
         });
     }
 
-    void event_dispatcher::wake_up() noexcept {
+    void event_dispatcher_t::wake_up() noexcept {
         // Waking a blocked wait and interrupting the running round are the same flag: the round
         // checks it after every dispatched entry, and it is cleared at the start of the next round.
         //
@@ -707,7 +714,7 @@ namespace hwshqtb::metaobject {
         _wake_cv.notify_all();
     }
 
-    bool event_dispatcher::wait_for_wakeup(std::chrono::milliseconds timeout) noexcept {
+    bool event_dispatcher_t::wait_for_wakeup(std::chrono::milliseconds timeout) noexcept {
         std::unique_lock lock(_wake_mutex);
         // Consume a wake that arrived between the caller's "queue empty" check and this call.
         if (_interrupted.load(std::memory_order_relaxed)) {
@@ -725,12 +732,12 @@ namespace hwshqtb::metaobject {
         return woken;
     }
 
-    void event_dispatcher::remove_object(object_t* obj) noexcept {
+    void event_dispatcher_t::remove_object(object_t* obj) noexcept {
         if (obj == nullptr) {
             return;
         }
         std::scoped_lock lock(_mutex);
-        std::erase_if(_queue, [&](const entry& item) {
+        std::erase_if(_queue, [&](const entry_t& item) {
             if (item.receiver != obj) {
                 return false;
             }
@@ -739,7 +746,7 @@ namespace hwshqtb::metaobject {
         });
     }
 
-    bool event_dispatcher::has_pending_events(const object_t* receiver) const noexcept {
+    bool event_dispatcher_t::has_pending_events(const object_t* receiver) const noexcept {
         std::scoped_lock lock(_mutex);
         if (receiver == nullptr) {
             return !_queue.empty();
@@ -752,20 +759,20 @@ namespace hwshqtb::metaobject {
         return false;
     }
 
-    std::size_t event_dispatcher::pending_event_count() const noexcept {
+    std::size_t event_dispatcher_t::pending_event_count() const noexcept {
         std::scoped_lock lock(_mutex);
         return _queue.size();
     }
 
-    bool event_dispatcher::quit_requested() const noexcept {
+    bool event_dispatcher_t::quit_requested() const noexcept {
         return _quit_requested;
     }
 
-    void event_dispatcher::request_quit() noexcept {
+    void event_dispatcher_t::request_quit() noexcept {
         _quit_requested = true;
     }
 
-    void event_dispatcher::clear_quit_request() noexcept {
+    void event_dispatcher_t::clear_quit_request() noexcept {
         _quit_requested = false;
     }
 

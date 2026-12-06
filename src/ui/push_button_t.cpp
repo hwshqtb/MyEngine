@@ -3,6 +3,8 @@
 
 #include "hwshqtb/ui/push_button_t.h"
 
+#include "detail/control_press_t.h"
+
 #include "hwshqtb/gui/font_t.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/metaobject/register_object.h"
@@ -47,41 +49,57 @@ namespace hwshqtb::ui {
 
     /// @brief The button refuses to be narrower than its text.
     /// @return size_hint().
-    /// @note Qt's QPushButton::minimumSizeHint() is its sizeHint() for the same reason: the text is the
-    ///       content, so "the layout may compress me below my text" is exactly the bug that made labels
-    ///       overlap. The floor is font derived because the hint is.
+    /// @note The text is the content, so letting a layout compress the button below it makes the
+    ///       labels overlap; Qt's QPushButton::minimumSizeHint() answers sizeHint() for the same
+    ///       reason. The floor is font derived because the hint is.
     ::hwshqtb::gui::extent_t push_button_t::minimum_size_hint() const {
         return size_hint();
     }
 
-    bool push_button_t::clicked() const {
+    bool push_button_t::get_clicked() const {
         return _clicked;
     }
 
-    bool push_button_t::interact(const ::hwshqtb::gui::interaction_t& in) {
+    void push_button_t::device_event(::hwshqtb::gui::device_event_t* event) {
+        const ::hwshqtb::gui::pointer_t& pointer = event->pointer();
         const bool was_clicked = _clicked;
-        const bool was_hovered = _hovered;
-        const bool was_pressed = _pressed;
         // clicked is a PER-FRAME result: it is cleared by the next frame that drives the control.
         _clicked = false;
-        _hovered = in.hovered;
+        const detail::control_press_t press = detail::track_control_press(
+            enabled(), rect().contains(pointer.position), pointer.pressed, pointer.released,
+            _hovered, _down);
+        _clicked = press.activated;
 
-        if (!is_enabled()) {
-            _pressed = false;
+        if (press.repaint) {
+            update(); // hover/press feedback lives in the pixels: repaint this control
+        }
+        if (_clicked != was_clicked) {
+            clicked(_clicked);
+        }
+        if (press.consumed) {
+            event->accept();
+        }
+    }
+
+    void push_button_t::input_event(::hwshqtb::gui::input_event_t* event) {
+        const ::hwshqtb::gui::input_t& in = event->input();
+        const bool was_clicked = _clicked;
+        // clicked is a PER-FRAME result: it is cleared by the next frame that drives the control.
+        _clicked = false;
+
+        if (!enabled()) {
             if (was_clicked) {
-                clicked_changed(false);
+                clicked(false);
             }
-            if (_hovered != was_hovered || _pressed != was_pressed) {
-                update(); // the appearance changed: record what has to be repainted
-            }
-            return false;
+            return;
         }
 
         bool consumed = false;
         if (in.key != 0) {
-            // A keyboard step: its mouse fields are only context. The button owns Space and Return
-            // while it holds the focus and consumes both edges of them; every other key falls through.
-            if (has_focus() && (in.key == space_key || in.key == return_key)) {
+            // The button owns Space and Return while it holds the focus and consumes both edges of
+            // them; every other key falls through.
+            if (focused() && (in.key == ::hwshqtb::gui::interaction_t::space_key
+                              || in.key == ::hwshqtb::gui::interaction_t::return_key)) {
                 consumed = true;
                 if (in.key_pressed) {
                     // One key press is one complete press-and-release: click exactly once.
@@ -89,31 +107,13 @@ namespace hwshqtb::ui {
                 }
             }
         }
-        else {
-            if (in.mouse_pressed && in.hovered) {
-                _pressed = true;
-                consumed = true;
-            }
-            if (_pressed) {
-                consumed = true; // keep the capture while held
-            }
-            if (in.mouse_released && _pressed) {
-                const bool inside = in.hovered;
-                _pressed = false;
-                consumed = true;
-                if (inside) {
-                    _clicked = true;
-                }
-            }
-        }
 
-        if (_hovered != was_hovered || _pressed != was_pressed) {
-            update(); // hover/press feedback lives in the pixels: repaint this control
-        }
         if (_clicked != was_clicked) {
-            clicked_changed(_clicked);
+            clicked(_clicked);
         }
-        return consumed;
+        if (consumed) {
+            event->accept();
+        }
     }
 
     void push_button_t::paint_event(paint_event_t* event) {
@@ -121,10 +121,10 @@ namespace hwshqtb::ui {
         const style_t& style = default_style();
         const ::hwshqtb::gui::rect_t bounds = rect();
         control_state_t state;
-        state.enabled = is_enabled();
-        state.hovered = is_hovered();
-        state.pressed = is_pressed(::hwshqtb::gui::mouse_button_enum::LEFT);
-        state.focused = has_focus();
+        state.enabled = enabled();
+        state.hovered = hovered();
+        state.pressed = _down;
+        state.focused = focused();
         state.text = _text;
         style.draw_control(control_element_enum::BUTTON_FRAME, painter, bounds, state);
         style.draw_control(control_element_enum::TEXT, painter, bounds, state);

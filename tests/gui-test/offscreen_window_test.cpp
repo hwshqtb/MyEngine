@@ -32,7 +32,7 @@
 #include "hwshqtb/gui/offscreen_window_t.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/gui/region_t.h"
-#include "hwshqtb/metaobject/event_dispatcher.h"
+#include "hwshqtb/metaobject/event_dispatcher_t.h"
 
 using namespace hwshqtb::gui;
 
@@ -107,8 +107,8 @@ protected:
         painter.fill_rect(rect_t{ half, 0, window_size.width() - half, window_size.height() });
     }
 
-    void interact_event(interact_event_t* event) override {
-        _steps.push_back(event->step());
+    void input_step(const interaction_t& step) override {
+        _steps.push_back(step);
     }
 
 private:
@@ -144,7 +144,7 @@ public:
         return _position;
     }
 
-    /// @brief The input steps that reached interact_event().
+    /// @brief The input steps that reached input_step().
     const std::vector<interaction_t>& steps() const noexcept {
         return _steps;
     }
@@ -156,8 +156,8 @@ protected:
         _position = event->position();
     }
 
-    void interact_event(interact_event_t* event) override {
-        _steps.push_back(event->step());
+    void input_step(const interaction_t& step) override {
+        _steps.push_back(step);
     }
 
 private:
@@ -331,14 +331,13 @@ int main() {
         CHECK(has_modifier(modifier_bits(window.input_state().modifiers()), modifier_flag::SHIFT));
         CHECK(window.steps().size() == 1);
         CHECK((window.steps().back().mouse == point_t{ 12, 7 }));
-        CHECK(window.steps().back().mouse_down);
+        CHECK(((window.steps().back().buttons & mouse_button_flag::LEFT) != mouse_button_flag::NONE));
 
         // A button step carries the edge and reaches the tree for the LEFT button only.
         interaction_t press;
         press.mouse = point_t{ 20, 30 };
         press.buttons = mouse_button_flag::LEFT;
         press.button = mouse_button_enum::LEFT;
-        press.mouse_down = true;
         press.mouse_pressed = true;
         window.handle_input(press);
         CHECK(window.steps().size() == 2);
@@ -373,12 +372,12 @@ int main() {
         window.show();
         CHECK(window.is_visible());
         // defer_repaint() is the platform's answer to "do you own the frame schedule?". It must be
-        // false here, which shows up as: an update() really posts a PAINT, and dispatching the queue
-        // really paints. A platform that deferred would paint nothing here.
+        // false here, which shows up as: an update() really posts a frame request, and dispatching the
+        // queue really paints. A platform that deferred would paint nothing here.
         window.set_pending_damage(region_t{ rect_t{ 0, 0, 4, 4 } });
         const std::size_t frames_before = window.painted_frame_count();
         window.update();
-        (void)hwshqtb::metaobject::event_dispatcher::instance().process_events();
+        (void)hwshqtb::metaobject::event_dispatcher_t::instance().process_events();
         CHECK(window.painted_frame_count() == frames_before + 1);
         CHECK(window.pending_damage().is_empty());
     }
@@ -405,19 +404,19 @@ int main() {
 
         // The first move report is the window's position, not a move: nothing moved, it appeared.
         moved.handle_move(40, 30);
-        (void)hwshqtb::metaobject::event_dispatcher::instance().process_events();
+        (void)hwshqtb::metaobject::event_dispatcher_t::instance().process_events();
         CHECK(moved.moves() == 0);
 
         // A second, DIFFERENT report is a real move: there is now an old position to name.
         moved.handle_move(42, 31);
-        (void)hwshqtb::metaobject::event_dispatcher::instance().process_events();
+        (void)hwshqtb::metaobject::event_dispatcher_t::instance().process_events();
         CHECK(moved.moves() == 1);
         CHECK((moved.last_old_position() == point_t{ 40, 30 }));
         CHECK((moved.last_position() == point_t{ 42, 31 }));
 
         // The same position again is not a change.
         moved.handle_move(42, 31);
-        (void)hwshqtb::metaobject::event_dispatcher::instance().process_events();
+        (void)hwshqtb::metaobject::event_dispatcher_t::instance().process_events();
         CHECK(moved.moves() == 1);
 
         std::printf("[offscreen] geometry: empty (no screen position), client area %dx%d in pixels\n",

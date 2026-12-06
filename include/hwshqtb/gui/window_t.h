@@ -15,7 +15,7 @@
 #include "hwshqtb/gui/geometry.h"
 #include "hwshqtb/gui/input_state_t.h"
 #include "hwshqtb/gui/interaction_t.h"
-#include "hwshqtb/gui/paint_device_t.h"
+#include "hwshqtb/gui/device_t.h"
 #include "hwshqtb/gui/platform_window_t.h"
 #include "hwshqtb/gui/region_t.h"
 #include "hwshqtb/gui/window_event_t.h"
@@ -41,12 +41,12 @@ namespace hwshqtb::gui {
     ///    surface, the platform event source and the translation of native events into the reports
     ///    below. window_t owns one through std::unique_ptr<platform_window_t> and never names a
     ///    platform type.
-    ///  - ui::widget_window_t is the ITEM-TREE HOST: it is NOT a window subclass any more. It holds a
+    ///  - ui::widget_world_t is the ITEM-TREE HOST: it is NOT a window subclass. It holds a
     ///    window_t and paints a widget tree into it, so the widget layer composes a window instead of
     ///    inheriting one.
     ///
     /// @par Device and backend
-    /// window_t is a paint_device_t: painter_t draws into it exactly as it draws into image_t, and the
+    /// window_t is a device_t: painter_t draws into it exactly as it draws into image_t, and the
     /// device hands out the same backend implementation the platform created over the native renderer.
     /// That reuse is the point of the engine seam: one painter API and one engine implementation serve
     /// offscreen tests and the real window, so a test's pixel assertions cover the same drawing code
@@ -55,21 +55,26 @@ namespace hwshqtb::gui {
     /// @par Event loop driven (no busy loop)
     /// The library's event loop repaints the window; the application never polls the platform itself.
     /// The platform half correlates the native events by the window they belong to and calls the
-    /// report entries below, which QUEUE the window events on this thread's dispatcher:
-    ///  - exposure             -> expose_event_t
-    ///  - size change          -> resize_event_t(old size, new size)
-    ///  - move                 -> move_event_t(old position, new position)
-    ///  - close request        -> close_event()
+    /// report entries below, which DISPATCH the window events through this window's event():
+    ///  - exposure             -> expose_event_t (queued)
+    ///  - size change          -> resize_event_t(old size, new size) (queued; sent synchronously when
+    ///                            the platform's modal loop has no pump to dispatch through)
+    ///  - move                 -> move_event_t(old position, new position) (queued)
+    ///  - close request        -> close_event_t (sent synchronously)
     ///  - focus gained         -> the platform text input is started
-    ///  - focus lost           -> the platform text input is stopped and the held-key set is cleared
+    ///  - focus lost           -> the platform text input is stopped, the held-key set is cleared and
+    ///                            focus_out_event_t is sent synchronously
+    ///  - pointer left         -> leave_event_t (sent synchronously)
     ///  - key press            -> key_press_event(key)
     /// The reports only observe: nothing is swallowed, so a system quit still reaches the dispatcher
-    /// and the loop still exits. The queued events are delivered on a later loop round to
-    /// resize_event(), move_event() or expose_event(); a resize or an expose also schedules ONE
-    /// repaint through update(). update() is the Qt QWidget::update model: it marks a repaint pending,
-    /// posts one paint event (event_type_enum::PAINT) to this thread's event dispatcher, and the
-    /// loop's next iteration dispatches it, which clears the frame, calls paint_event() and presents.
-    /// Repeated update() calls before that iteration coalesce into one repaint.
+    /// and the loop still exits. A queued event is delivered on a later loop round to its handler; a
+    /// resize or an expose also schedules ONE repaint through update(). update() is the Qt
+    /// QWidget::update model: it damages nothing itself, posts one update_request_event_t
+    /// (QEvent::UpdateRequest) to this thread's event dispatcher at low priority, and the loop's next
+    /// iteration dispatches it, which is what paints the frame — clears it, calls paint_event() and
+    /// presents. Repeated update() calls before that iteration coalesce into one request (the
+    /// dispatcher drops a second pending UpdateRequest for the same receiver, Qt's
+    /// QApplication::compressEvent rule).
     ///
     /// @par Platform text input
     /// A platform produces no committed text until the application enables text input for a window;
@@ -181,10 +186,10 @@ namespace hwshqtb::gui {
     /// window_t is not final: override paint_event() to draw, resize_event() / move_event() /
     /// expose_event() to react to the queued window events, close_event() to confirm a close, or
     /// key_press_event() to handle keys. The demo examples/hello_gui does exactly this, and the item
-    /// tree host (ui::widget_window_t) plugs into the same hooks through its internal adapter window.
+    /// tree host (ui::widget_world_t) plugs into the same hooks through its internal adapter window.
     /// A test that needs a different platform injects one with
     /// window_t(std::unique_ptr<platform_window_t>) instead of subclassing the platform side.
-    class HWSHQTB_GUI_EXPORT window_t: public paint_device_t, public ::hwshqtb::metaobject::object_t {
+    class HWSHQTB_GUI_EXPORT window_t: public device_t, public ::hwshqtb::metaobject::object_t {
         OBJECT
 
     public:
@@ -226,10 +231,13 @@ namespace hwshqtb::gui {
 
         /// @brief Request a repaint on the next event-loop iteration (QWidget::update).
         ///
-        /// It marks a repaint pending and posts one event_type_enum::PAINT event to this thread's
-        /// dispatcher. Safe to call repeatedly; only one paint request is outstanding at a time.
+        /// It posts one update_request_event_t (QEvent::UpdateRequest) to this thread's dispatcher at
+        /// low priority. Safe to call repeatedly: while a request is still queued the dispatcher drops
+        /// the later one, so only one repaint per loop round happens.
         /// Outside a running loop the request simply waits in the dispatcher queue (and is discarded
         /// when the window is destroyed).
+        /// @note The damage is not recorded here: the host reports it through set_pending_damage()
+        ///       before asking for the frame, and the frame paints exactly that region.
         /// @note While the platform owns the frame schedule (its pump is blocked, see
         ///       platform_window_t::defer_repaint()) the request is handed to the platform instead of
         ///       being posted, and its own timer paints the frame.
@@ -318,10 +326,10 @@ namespace hwshqtb::gui {
         /// @brief Report the damage the host wants repainted on the next frame.
         /// @param damage The whole damage of the host's tree, in window coordinates; an empty region
         ///        reports "nothing damaged".
-        /// @note This is the HOST contract, public because the host is no longer a window subclass: the
-        ///       item-tree host (ui::widget_window_t) calls it with the root item's damage() when an
-        ///       update reaches its repaint sink, then asks for the frame through update(). A test that
-        ///       drives the frame policy directly reports its damage the same way.
+        /// @note This is the HOST contract: the item-tree host (ui::widget_world_t) calls it with the
+        ///       root item's damage() when an update reaches its repaint sink, then asks for the frame
+        ///       through update(). A test that drives the frame policy directly reports its damage the
+        ///       same way.
         /// @note The next painted frame consumes what it painted: paint_frame() subtracts the painted
         ///       rectangles from the region, so damage reported WHILE a frame paints survives into the
         ///       next one, and paints one clipped pass per rectangle of what is left.
@@ -505,12 +513,14 @@ namespace hwshqtb::gui {
 
         /// @brief The platform reports that the device size may have changed.
         /// @param deliver_now false to queue a resize_event_t (the normal, event-loop path); true to
-        ///        deliver it synchronously — the platform's modal loop has no event pump to dispatch
+        ///        dispatch it synchronously — the platform's modal loop has no event pump to dispatch
         ///        through. The synchronous form also asks for a repaint, so a platform that owns the
         ///        frame schedule (defer_repaint()) keeps its repair frame dirty without an extra query.
         /// @note Compares against the size last reported through resize_event() and reports once per
         ///       change, so a backend that reports the same size twice never causes a duplicate layout;
         ///       a size already delivered during a drag is not reported again when the pump resumes.
+        /// @note The whole client area is damaged at REPORT time (the pixels are stale either way), so
+        ///       the dispatched event only runs resize_event().
         void handle_resize(bool deliver_now = false);
 
         /// @brief The platform reports that the window moved.
@@ -525,13 +535,14 @@ namespace hwshqtb::gui {
         void handle_expose();
 
         /// @brief The platform reports a close request (close button, Alt+F4, system gesture).
+        /// @note Dispatches a close_event_t through event(), so the close policy is close_event()'s.
         void handle_close();
 
         /// @brief The platform reports that this window gained (@p gained true) or lost the keyboard
         ///        focus.
         /// @note A gain starts the platform text input: a backend produces no committed text until it is
         ///       on. A loss stops it, drops the held-key set (no key-up arrives while another window owns
-        ///       the keyboard, so that set is stale) and calls focus_lost_event().
+        ///       the keyboard, so that set is stale) and dispatches focus_out_event_t through event().
         void handle_focus(bool gained);
 
         /// @brief The platform reports one input step.
@@ -551,17 +562,19 @@ namespace hwshqtb::gui {
         /// @par What this class does
         /// It maintains input_state_t from the step: the position (always), the modifiers (always), the
         /// wheel accumulator, the committed text, the held keys and the button level/edges — then calls
-        /// interact_event() with the converted step, then clears the wheel and text accumulators (their
+        /// input_step() with the converted raw step, then clears the wheel and text accumulators (their
         /// payload belongs to the step that carried it), then calls update().
-        /// @note A button step is routed to interact_event() for the LEFT button only (the one the item
+        /// @note A button step is routed to input_step() for the LEFT button only (the one the item
         ///       tree routes); its level and edges are recorded for every button.
-        /// @note A press step calls key_press_event(key) BEFORE the step reaches interact_event(), so a
-        ///       window that closes on ESC (examples/hello_gui) does so in the same order as before.
+        /// @note A press step calls key_press_event(key) BEFORE the step reaches input_step(), so a
+        ///       window that closes on ESC (examples/hello_gui) sees the press before the item tree
+        ///       does.
         void handle_input(const interaction_t& step);
 
         /// @brief The platform reports that the pointer left the client area.
         /// @note The pointer session of this window has ended, so no later step can clear what the last
-        ///       one set: calls pointer_leave_event(), which is where a host drops its pointer state.
+        ///       one set: dispatches leave_event_t through event(), which is where a host drops its
+        ///       pointer state.
         void handle_pointer_leave();
 
         /// @brief Paint one frame immediately, WITHOUT consuming the input edges.
@@ -613,6 +626,16 @@ namespace hwshqtb::gui {
         /// @note A frame with no damage does not call this at all.
         virtual void paint_event(paint_event_t* event);
 
+        /// @brief A frame is due: paint the pending damage (the handler of update_request_event_t).
+        /// @param event The repaint request; it carries no payload.
+        /// @note This is the frame preparation followed by the paint pass: the handler intersects the
+        ///       reported damage with the client area, builds the paint_event_t of each pass and
+        ///       dispatches it to paint_event(). It runs when the event loop dispatches the request
+        ///       update() posted, never from update() itself.
+        /// @note Hidden from the meta-info: an internal tree hook, not scriptable API.
+        [[= ::hwshqtb::metaobject::make_hidden()]]
+        virtual void update_request_event(::hwshqtb::metaobject::update_request_event_t* event);
+
         /// @brief React to a size change (QWidget::resizeEvent).
         /// @param event The queued resize event; event->size() is the latest size in PIXELS — the same
         ///        space as size() — and event->old_size() the size before the first pending change.
@@ -631,7 +654,7 @@ namespace hwshqtb::gui {
         ///       contents.
         virtual void expose_event(expose_event_t* event);
 
-        /// @brief React to a close request (window close button, Alt+F4, or close()).
+        /// @brief React to a close request the platform reported (window close button, Alt+F4).
         /// @param event The close event; it carries no payload.
         ///
         /// The default calls close(), which marks close_requested() and quits the main loop. Override it
@@ -647,23 +670,28 @@ namespace hwshqtb::gui {
 
         /// @brief React to one input step the platform reported (hover, press, release, wheel, key,
         ///        text).
-        /// @param event The step event; step() is already carrying the pixel-space pointer position and
-        ///        the modifier bits, and its edges (mouse_pressed/mouse_released, wheel, text_input)
-        ///        belong to this step only.
-        /// @note The default does nothing. The item-tree host uses it to route the step into its
-        ///       widget tree; the input state itself is maintained by window_t BEFORE the call, so an
-        ///       override may read input_state() directly.
+        /// @param step The raw step, already carrying the pixel-space pointer position and the
+        ///        modifier bits; its edges (mouse_pressed/mouse_released, wheel, text_input) belong
+        ///        to this step only.
+        /// @note The default does nothing. A host that routes the step into an item tree receives it
+        ///       here: interaction_t is the WINDOW-level raw package, and the host's input session
+        ///       splits it into gui::device_event_t / gui::input_event_t before delivering anything.
+        /// @note The input state itself is maintained by window_t BEFORE the call, so an override may
+        ///       read input_state() directly.
         /// @note After the call window_t clears the wheel and text accumulators this step delivered, so
         ///       one notch is seen by exactly one step.
-        virtual void interact_event(interact_event_t* event);
+        virtual void input_step(const interaction_t& step);
 
-        /// @brief React to the keyboard focus leaving this window (see handle_focus(false)).
+        /// @brief React to the keyboard focus leaving this window.
         /// @param event The focus-out event; it carries no payload.
+        /// @note Dispatched by handle_focus(false) through event(); the input state (text input, held
+        ///       keys) is already updated.
         /// @note The default does nothing. The item-tree host drops its pointer session here.
         virtual void focus_out_event(focus_out_event_t* event);
 
         /// @brief React to the pointer leaving the client area (QWidget::leaveEvent equivalent).
         /// @param event The leave event; it carries no payload.
+        /// @note Dispatched by handle_pointer_leave() through event().
         /// @note The default does nothing. The item-tree host drops its pointer session here, exactly
         ///       like it does on a focus loss: the two ends of the same session.
         /// @note Sent for every client-area exit; the input state itself is already updated.
@@ -684,18 +712,17 @@ namespace hwshqtb::gui {
             bool whole = false;
         };
 
-        /// @brief Receive one queued window event and dispatch it to the matching virtual hook.
-        /// @param event The event; PAINT / RESIZE / MOVE / EXPOSE are consumed here.
+        /// @brief Receive one event and dispatch it to the matching handler.
+        /// @param event The event; UPDATE_REQUEST / RESIZE / MOVE / EXPOSE / CLOSE / FOCUS_OUT /
+        ///        LEAVE are dispatched here (queued for the first four, sent synchronously for the
+        ///        lifecycle events).
         /// @return true when the event belonged to this window.
-        /// @note This is the object_t event ENTRY (the gui layer's only one), so a window is now a
-        ///       real object in the event system: the dispatcher posts to the window itself instead of
-        ///       to the internal pump object that used to sit beside it.
-        /// @note The event type is the only discriminator: window_t is the only producer of these four
+        /// @note This is the object_t event ENTRY (the gui layer's only one), so a window is a real
+        ///       object in the event system: the dispatcher posts to the window itself, and the
+        ///       platform's lifecycle reports send to it.
+        /// @note The event type is the only discriminator: window_t is the only producer of these
         ///       types, so the down-casts are sound.
         bool event(::hwshqtb::metaobject::event_t* event) override;
-
-        /// @brief Paint a pending frame (called when the queued request is dispatched).
-        void paint_if_pending();
 
         /// @brief Damage the whole client area.
         void damage_all();
@@ -780,8 +807,6 @@ namespace hwshqtb::gui {
         std::vector<scroll_record_t> _scrolls;
         /// @brief How many frames this window has painted (see painted_frame_count()).
         std::size_t _painted_frames = 0;
-        /// @brief Whether update() has posted a paint request the loop has not dispatched yet.
-        bool _paint_pending = false;
         /// @brief Whether close()/close_event() already asked for the window to close.
         bool _close_requested = false;
         /// @brief The device size at the last resize we reported, in PIXELS.

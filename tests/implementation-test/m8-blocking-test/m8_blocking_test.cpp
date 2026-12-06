@@ -7,7 +7,7 @@
 
 #include <hwshqtb/metaobject/basic_def.h>
 #include <hwshqtb/metaobject/core_application.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/macros.h>
 #include <hwshqtb/metaobject/object_t.h>
 #include <hwshqtb/metaobject/thread_t.h>
@@ -63,7 +63,7 @@ public:
         receiver->set_parent(core_application::instance());
         created = 1;
         while (stop.load() == 0) {
-            event_dispatcher::instance().send_posted_events();
+            event_dispatcher_t::instance().send_posted_events();
             std::this_thread::yield();
         }
     }
@@ -102,7 +102,7 @@ int main(int argc, char** argv) {
     CHECK(queued.is_valid());
     e->ping(44);
     CHECK(r->calls == 0);       // not dispatched yet
-    event_dispatcher::instance().send_posted_events();
+    event_dispatcher_t::instance().send_posted_events();
     CHECK(r->calls == 1);
     CHECK(r->last_value == 44);
 

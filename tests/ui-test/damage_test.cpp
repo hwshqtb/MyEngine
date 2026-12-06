@@ -1,11 +1,12 @@
-// Damaged-region bookkeeping for the item tree (the repaint-manager shape of Qt): item_t::update()
-// records the mapped rectangle on the item AND on every item ancestor, damage() reads the record
+// Damaged-region bookkeeping for the item tree (the repaint-manager shape of Qt): widget_t::update()
+// records the mapped rectangle on the widget AND on every widget ancestor, damage() reads the record
 // back, clear_damage() drops it, and the paint path consumes the damage of the items it painted.
 //
 // Sections (1)-(5) are pure item-tree work over image_t (offscreen, no window). Section (6) wires
-// the tree to a widget_window_t under SDL's dummy video driver, because the window's pending_damage()
-// mirror is only observable through a real window: it proves that an update reaches the window and
-// that the root's damage is exactly what the window reports.
+// the tree to a widget_world_t under SDL's dummy video driver: it proves that an update request
+// publishes the root's damage as the window's pending damage and paints it in the same dispatch.
+// Section (6b) pins the two deliveries of that request: update() posts it and waits for the dispatch,
+// while repaint() sends it and paints before returning.
 //
 // Sections (7)-(10) are the partial-repaint stage: one clipped pass per damaged rectangle (never the
 // bounding rectangle), the occlusion culling of opaque siblings, a frame that paints nothing when
@@ -22,7 +23,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
-#include <span>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -36,7 +36,7 @@
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/gui/region_t.h"
 #include "hwshqtb/metaobject/core_application.h"
-#include "hwshqtb/metaobject/event_dispatcher.h"
+#include "hwshqtb/metaobject/event_dispatcher_t.h"
 #include "hwshqtb/ui/check_box_t.h"
 #include "hwshqtb/ui/im_host_t.h"
 #include "hwshqtb/ui/item_t.h"
@@ -44,7 +44,9 @@
 #include "hwshqtb/ui/scroll_view_t.h"
 #include "hwshqtb/ui/scroll_bar_t.h"
 #include "hwshqtb/ui/widget_t.h"
-#include "hwshqtb/ui/widget_window_t.h"
+#include "hwshqtb/ui/widget_world_t.h"
+#include "frame_request_test.h"
+#include "step_dispatch_test.h"
 
 using namespace hwshqtb::gui;
 using namespace hwshqtb::metaobject;
@@ -69,21 +71,6 @@ void check(bool ok, const char* what, int line) {
 static_assert(std::is_same_v<decltype(std::declval<const widget_t&>().damage()), const region_t&>);
 static_assert(noexcept(std::declval<const widget_t&>().damage()));
 static_assert(noexcept(std::declval<widget_t&>().clear_damage()));
-
-/// Whether two regions hold the same rectangles in the same order.
-bool same_rects(const region_t& a, const region_t& b) {
-    if (a.rectangle_count() != b.rectangle_count()) {
-        return false;
-    }
-    const std::span<const rect_t> left = a.rects();
-    const std::span<const rect_t> right = b.rects();
-    for (std::size_t i = 0; i < left.size(); ++i) {
-        if (!(left[i] == right[i])) {
-            return false;
-        }
-    }
-    return true;
-}
 
 /// Whether @p region covers every pixel of @p rect (removing the region from the rectangle leaves
 /// nothing).
@@ -114,7 +101,7 @@ private:
 class counted_widget_t final: public widget_t {
 public:
     /// @param color The colour its whole rectangle is filled with.
-    /// @param opaque Whether it declares is_opaque() (a promise that the fill covers rect()).
+    /// @param opaque Whether it declares opaque() (a promise that the fill covers rect()).
     /// @param parent The visual parent.
     counted_widget_t(color_t color, bool opaque, widget_t* parent = nullptr):
         widget_t(parent),
@@ -165,7 +152,7 @@ void paint_full_frame(image_t& device, widget_t& root) {
     painter_t painter{ device };
     painter.begin();
     painter.clear(color_t::white_color());
-    root.render(painter);
+    paint_tree(root, painter, region_t{ painter.clip_rect() });
     painter.end();
 }
 
@@ -178,7 +165,7 @@ void paint_damaged(image_t& device, widget_t& root, const region_t& damage) {
         painter.clear_clip();
         painter.set_clip(area);
         painter.clear(area, color_t::white_color());
-        root.render(painter);
+        paint_tree(root, painter, region_t{ painter.clip_rect() });
         painter.restore();
     }
     painter.end();
@@ -196,7 +183,7 @@ public:
         host(*this) { }
 
     /// @brief The item-tree host this window composes.
-    widget_window_t host;
+    widget_world_t host;
 
     /// @brief The clip rectangle of each pass, in the order the frame painted them.
     std::vector<rect_t> passes;
@@ -210,19 +197,21 @@ protected:
     void paint_event(paint_event_t* event) override {
         painter_t& painter = event->painter();
         passes.push_back(painter.clip_rect());
-        host.render(painter);
+        if (widget_t* const root = host.root_widget(); root != nullptr) {
+            paint_tree(*root, painter, region_t{ painter.clip_rect() });
+        }
     }
 
-    void interact_event(interact_event_t* event) override {
-        host.interact(event->step());
+    void input_step(const interaction_t& step) override {
+        host.dispatch_input(step);
     }
 
-    void focus_out_event(focus_out_event_t*) override {
-        host.focus_lost();
+    void focus_out_event(focus_out_event_t* event) override {
+        (void)::hwshqtb::metaobject::core_application::send_event(&host, event);
     }
 
-    void leave_event(leave_event_t*) override {
-        host.pointer_left();
+    void leave_event(leave_event_t* event) override {
+        (void)::hwshqtb::metaobject::core_application::send_event(&host, event);
     }
 };
 
@@ -237,7 +226,7 @@ public:
         host(*this) { }
 
     /// @brief The item-tree host this window composes.
-    widget_window_t host;
+    widget_world_t host;
 
     /// @brief The extents the pointer conversion must use.
     void set_pointer_extents(extent_t window_size, extent_t pixel_extent) {
@@ -254,16 +243,16 @@ protected:
         return _pixel_size;
     }
 
-    void interact_event(interact_event_t* event) override {
-        host.interact(event->step());
+    void input_step(const interaction_t& step) override {
+        host.dispatch_input(step);
     }
 
-    void focus_out_event(focus_out_event_t*) override {
-        host.focus_lost();
+    void focus_out_event(focus_out_event_t* event) override {
+        (void)::hwshqtb::metaobject::core_application::send_event(&host, event);
     }
 
-    void leave_event(leave_event_t*) override {
-        host.pointer_left();
+    void leave_event(leave_event_t* event) override {
+        (void)::hwshqtb::metaobject::core_application::send_event(&host, event);
     }
 
 private:
@@ -279,7 +268,7 @@ int settle_events(int maximum_phases = 32) {
     phase.paint_last = true;
     int phases = 0;
     for (; phases < maximum_phases; ++phases) {
-        if (!event_dispatcher::instance().process_phase(process_events_type_flag::ALL_EVENTS, phase)) {
+        if (!event_dispatcher_t::instance().process_phase(process_events_type_flag::ALL_EVENTS, phase)) {
             break;
         }
     }
@@ -480,7 +469,7 @@ int main(int argc, char** argv) {
         image_t device{ extent_t{ 120, 90 } };
         painter_t painter{ device };
         CHECK(painter.begin());
-        root.render(painter);
+        paint_tree(root, painter, region_t{ painter.clip_rect() });
         CHECK(painter.end());
 
         // The painted widgets consumed their records ...
@@ -495,7 +484,7 @@ int main(int argc, char** argv) {
         CHECK((device.pixel(61, 41) == color_t::white_color())); // hidden: only the root's fill
     }
 
-    // ---- (6) the root's damage is the window's pending damage, and a frame consumes both ----
+    // ---- (6) a frame request publishes the root's damage and paints it in one dispatch ----
     {
         // The window is real (window_t owns an SDL window and a renderer), so the test forces the
         // dummy video driver: the section then runs offscreen and deterministically.
@@ -505,42 +494,108 @@ int main(int argc, char** argv) {
             gui_application_t gui;
             CHECK(gui_application_t::is_video_initialized());
 
-            widget_window_t window{ "damage_test", extent_t{ 120, 80 } };
+            // The window records the clip of every pass it paints. That clip is the damage the host
+            // published (window_t clips it to the client area), so the assertions below see exactly what
+            // the frame was told to repaint.
+            clip_recording_window_t window{ "damage_test", extent_t{ 120, 80 } };
+            widget_world_t& host = window.host;
             auto* const root = new solid_widget_t{ color_t::white_color() };
             auto* const child = new solid_widget_t{ color_t::red_color(), root };
             child->set_geometry(rect_t{ 10, 12, 20, 16 });
-            window.set_root_widget(root); // takes ownership; the root fills the client area
+            host.set_root_widget(root); // takes ownership; the root fills the client area
 
-            CHECK(window.root_widget() == root);
+            CHECK(host.root_widget() == root);
             CHECK((root->geometry() == rect_t{ 0, 0, 120, 80 }));
-            CHECK(!window.pending_damage().is_empty()); // set_geometry -> update -> sink
-
-            // One painted frame clears the tree's damage and the window's mirror together.
-            window.repaint();
-            CHECK(root->damage().is_empty());
+            // The adoption laid the root out, so its request is already queued. One rectangle keeps the
+            // first frame's published damage exact.
+            root->clear_damage();
+            root->update();
+            window.clear_passes();
+            drain_frame_requests(host); // the host publishes the record and paints the frame NOW
+            CHECK(window.painted_frame_count() == 1);
+            CHECK(window.passes.size() == 1);
+            CHECK((window.passes.at(0) == rect_t{ 0, 0, 120, 80 }));
+            CHECK(root->damage().is_empty()); // the painted frame consumed the tree's record
             CHECK(child->damage().is_empty());
             CHECK(window.pending_damage().is_empty());
 
-            // A nested update records on the whole ancestor chain and reaches the window.
+            // A nested update records on the whole ancestor chain; the next request paints exactly it.
             child->update(rect_t{ 1, 2, 3, 4 }); // window (11, 14, 3, 4)
             CHECK((child->damage().bounds() == rect_t{ 11, 14, 3, 4 }));
             CHECK(covers(root->damage(), rect_t{ 11, 14, 3, 4 }));
-            CHECK(covers(window.pending_damage(), rect_t{ 11, 14, 3, 4 }));
-            CHECK(same_rects(root->damage(), window.pending_damage()));
-
-            // The next frame consumes both records.
-            window.repaint();
+            window.clear_passes();
+            drain_frame_requests(host);
+            CHECK(window.passes.size() == 1);
+            CHECK((window.passes.at(0) == rect_t{ 11, 14, 3, 4 }));
             CHECK(root->damage().is_empty());
             CHECK(window.pending_damage().is_empty());
 
             // The whole-root form damages the whole client area, and only the root (upward only).
             root->update();
             CHECK((root->damage().bounds() == rect_t{ 0, 0, 120, 80 }));
-            CHECK(window.pending_damage().area() == static_cast<std::size_t>(120 * 80));
-            CHECK(same_rects(root->damage(), window.pending_damage()));
             CHECK(child->damage().is_empty());
-            window.repaint();
+            window.clear_passes();
+            drain_frame_requests(host);
+            CHECK(window.passes.size() == 1);
+            CHECK((window.passes.at(0) == rect_t{ 0, 0, 120, 80 }));
             CHECK(window.pending_damage().is_empty());
+        }
+    }
+
+    // ---- (6b) the two deliveries of one request: update() waits for the dispatch, repaint() paints
+    //      before it returns ----
+    {
+        (void)SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+        core_application application{ argc, argv };
+        {
+            gui_application_t gui;
+            CHECK(gui_application_t::is_video_initialized());
+
+            clip_recording_window_t window{ "damage_repaint_sync", extent_t{ 40, 30 } };
+            widget_world_t& host = window.host;
+            auto* const root = new counted_widget_t{ color_t::white_color(), true };
+            auto* const child = new counted_widget_t{ color_t::red_color(), true, root };
+            child->set_geometry(rect_t{ 5, 5, 10, 10 });
+            host.set_root_widget(root);
+            drain_frame_requests(host); // settle the adoption frame
+            child->reset_paints();
+            window.clear_passes();
+            const std::size_t frames = window.painted_frame_count();
+
+            // update() only records the damage and posts the request: no frame yet.
+            child->update();
+            CHECK(child->paints() == 0);
+            CHECK(window.painted_frame_count() == frames);
+            CHECK(window.passes.empty());
+            CHECK(!root->damage().is_empty()); // but the tree record already holds it
+
+            // Delivering the posted request is what paints it (the same handler as a sent one).
+            drain_frame_requests(host);
+            CHECK(window.painted_frame_count() == frames + 1);
+            CHECK(window.passes.size() == 1);
+            CHECK((window.passes.at(0) == rect_t{ 5, 5, 10, 10 }));
+            CHECK(child->paints() == 1);
+            CHECK(root->damage().is_empty()); // the frame consumed the tree's record
+
+            // repaint() sends that SAME request: the frame is painted before the call returns, with no
+            // drain, and the damage is the widget's own rectangle.
+            child->reset_paints();
+            window.clear_passes();
+            child->repaint();
+            CHECK(child->paints() == 1); // painted synchronously
+            CHECK(window.painted_frame_count() == frames + 2);
+            CHECK(window.passes.size() == 1);
+            CHECK((window.passes.at(0) == rect_t{ 5, 5, 10, 10 }));
+            CHECK(root->damage().is_empty()); // the painted frame consumed the record
+            CHECK(child->damage().is_empty());
+            CHECK(window.pending_damage().is_empty());
+
+            // Two repaints are two frames: the sent delivery never coalesces.
+            const int paints_before_burst = child->paints();
+            child->repaint();
+            child->repaint();
+            CHECK(child->paints() == paints_before_burst + 2);
+            CHECK(window.painted_frame_count() == frames + 4);
         }
     }
 
@@ -590,7 +645,7 @@ int main(int argc, char** argv) {
                 painter.save();
                 painter.clear_clip();
                 painter.set_clip(area);
-                root.render(painter);
+                paint_tree(root, painter, region_t{ painter.clip_rect() });
                 painter.restore();
             }
             painter.end();
@@ -608,7 +663,7 @@ int main(int argc, char** argv) {
             for (const rect_t& area : damage.rects()) {
                 painter.clear(area, color_t::white_color());
             }
-            root.render(painter);
+            paint_tree(root, painter, region_t{ painter.clip_rect() });
             painter.end();
         }
         CHECK(!same_pixels(collapsed, reference));
@@ -665,7 +720,7 @@ int main(int argc, char** argv) {
         under_tinted.reset_paints();
         tinted.reset_paints();
         paint_full_frame(device, root);
-        CHECK(under_tinted.paints() == 1); // still painted: is_opaque() == false does not occlude
+        CHECK(under_tinted.paints() == 1); // still painted: opaque() == false does not occlude
         CHECK(tinted.paints() == 1);
         CHECK(below.paints() == 0); // and the opaque pair is still culled
 
@@ -692,7 +747,7 @@ int main(int argc, char** argv) {
             gui_application_t gui;
             CHECK(gui_application_t::is_video_initialized());
 
-            widget_window_t window{ "damage_partial", extent_t{ 120, 80 } };
+            widget_world_t window{ "damage_partial", extent_t{ 120, 80 } };
             auto* const root = new counted_widget_t{ color_t::white_color(), true };
             auto* const left = new counted_widget_t{ color_t::red_color(), true, root };
             left->set_geometry(rect_t{ 10, 10, 20, 20 });
@@ -701,7 +756,7 @@ int main(int argc, char** argv) {
             auto* const right = new counted_widget_t{ color_t::blue_color(), true, root };
             right->set_geometry(rect_t{ 80, 10, 20, 20 });
             window.set_root_widget(root);
-            window.repaint(); // the first frame is full (a fresh surface has no contents)
+            drain_frame_requests(window); // the queued request paints the full first frame
             CHECK(root->paints() == 1);
             CHECK(left->paints() == 1);
 
@@ -710,16 +765,16 @@ int main(int argc, char** argv) {
             left->reset_paints();
             middle->reset_paints();
             right->reset_paints();
-            const std::size_t frames_before = window.painted_frame_count();
+            const std::size_t frames_before = window.window().painted_frame_count();
             for (int frame = 0; frame < 5; ++frame) {
-                window.repaint();
+                window.window().repaint();
             }
             CHECK(root->paints() == 0);
             CHECK(left->paints() == 0);
-            CHECK(window.painted_frame_count() == frames_before); // no draw, no flush, no present
-            CHECK(window.pending_damage().is_empty());
+            CHECK(window.window().painted_frame_count() == frames_before); // no draw, no flush, no present
+            CHECK(window.window().pending_damage().is_empty());
             std::printf("[damage] static window: 5 frames -> %d paint_event(), %zu painted frame(s)\n",
-                        root->paints(), window.painted_frame_count() - frames_before);
+                        root->paints(), window.window().painted_frame_count() - frames_before);
 
             // (9b) two disjoint damaged rectangles are two passes, and the widget in the gap between
             // them is not repainted at all: the clip is the REGION, never its bounding rectangle.
@@ -729,12 +784,12 @@ int main(int argc, char** argv) {
             right->reset_paints();
             left->update();
             right->update();
-            CHECK(window.pending_damage().rectangle_count() == 2);
-            window.repaint();
+            CHECK(root->damage().rectangle_count() == 2); // the record the queued request will publish
+            drain_frame_requests(window); // the host publishes that record and paints the frame
             CHECK(right->paints() == 1);
             CHECK(middle->paints() == 0); // the gap's widget: untouched
             CHECK(root->paints() == 2);   // one pass per damaged rectangle
-            CHECK(window.pending_damage().is_empty());
+            CHECK(window.window().pending_damage().is_empty());
             std::printf("[damage] two damage rects: root painted %d time(s), gap widget %d time(s)\n",
                         root->paints(), middle->paints());
 
@@ -742,16 +797,16 @@ int main(int argc, char** argv) {
             check_box_t* const box = new check_box_t{ root };
             box->set_text("check_box_t");
             box->set_geometry(rect_t{ 10, 45, 70, 20 });
-            window.repaint(); // settle: the new control is painted once
+            drain_frame_requests(window); // settle: the queued request paints the new control once
+            CHECK(window.window().pending_damage().is_empty());
             box->update();
-            window.repaint();
-            CHECK(window.pending_damage().is_empty()); // nothing outstanding before the hover
+            drain_frame_requests(window); // settle: the box's own frame paints it once
+            CHECK(window.window().pending_damage().is_empty()); // nothing outstanding before the hover
 
             interaction_t hover;
             hover.mouse = point_t{ 6, 10 }; // inside the control
-            hover.hovered = true;
-            box->interact(hover);
-            const region_t& hover_damage = window.pending_damage();
+            dispatch_step(*box, hover);
+            const region_t hover_damage = root->damage(); // the record the queued request will publish
             const rect_t box_global =
                 box->rect().translated(box->map_to_global(point_t{}));
             CHECK(!hover_damage.is_empty());
@@ -762,8 +817,11 @@ int main(int argc, char** argv) {
                         box_global.width() * box_global.height(),
                         static_cast<double>(hover_damage.area())
                             / static_cast<double>(box_global.width() * box_global.height()));
-            window.repaint();
-            CHECK(window.pending_damage().is_empty());
+            const std::size_t frames_before_hover = window.window().painted_frame_count();
+            drain_frame_requests(window); // the host publishes this record and paints it
+            CHECK(window.window().painted_frame_count() == frames_before_hover + 1);
+            CHECK(root->damage().is_empty()); // the painted frame consumed the record
+            CHECK(window.window().pending_damage().is_empty());
 
             // (9d) a fully covered control is not painted by a PARTIAL frame either.
             auto* const bottom = new counted_widget_t{ color_t::yellow_color(), true, root };
@@ -773,7 +831,7 @@ int main(int argc, char** argv) {
             bottom->update();
             bottom->reset_paints();
             top->reset_paints();
-            window.repaint();
+            drain_frame_requests(window);
             CHECK(bottom->paints() == 0);
             CHECK(top->paints() == 1);
         }
@@ -804,7 +862,7 @@ int main(int argc, char** argv) {
                          rect_t{ 0, 45, 100, 5 }));  // dy < 0: the BOTTOM band
 
             // (10b) a scrolling container damages a strip, not the viewport.
-            widget_window_t window{ "damage_scroll", extent_t{ 120, 90 } };
+            widget_world_t window{ "damage_scroll", extent_t{ 120, 90 } };
             auto* const root = new counted_widget_t{ color_t::white_color(), true };
             auto* const scroller = new scroll_view_t{ root };
             scroller->set_geometry(rect_t{ 0, 0, 120, 90 });
@@ -812,17 +870,17 @@ int main(int argc, char** argv) {
             content->set_fixed_size(extent_t{ 120, 400 });
             scroller->set_content(content);
             window.set_root_widget(root);
-            window.repaint();
+            drain_frame_requests(window); // the queued request paints the full first frame
 
             const rect_t area = scroller->rect();
             // The viewport is the area minus the thickness of every VISIBLE bar (the rule the area
             // uses internally); computing it here keeps the ratio in the same terms as the damage.
             const int viewport_width = area.width()
-                - (scroller->vertical_scroll_bar()->is_visible()
+                - (scroller->vertical_scroll_bar()->visible()
                         ? scroller->vertical_scroll_bar()->rect().width()
                         : 0);
             const int viewport_height = area.height()
-                - (scroller->horizontal_scroll_bar()->is_visible()
+                - (scroller->horizontal_scroll_bar()->visible()
                         ? scroller->horizontal_scroll_bar()->rect().height()
                         : 0);
             const std::size_t viewport_area =
@@ -832,8 +890,8 @@ int main(int argc, char** argv) {
 
             scroller->set_scroll_offset(point_t{ 0, 16 }); // one step down
             CHECK(scroller->scroll_offset().y() == 16);
-            const std::size_t damage_area = window.pending_damage().area();
-            CHECK(!window.pending_damage().is_empty());
+            const std::size_t damage_area = window.window().pending_damage().area();
+            CHECK(!window.window().pending_damage().is_empty());
             CHECK(damage_area < viewport_area);
             CHECK((content->geometry().y() == 0)); // the content never moves ...
             CHECK((scroller->source_rect().y() == 16)); // ... the source region does
@@ -841,17 +899,21 @@ int main(int argc, char** argv) {
             CHECK(ratio < 0.5);
             std::printf("[damage] scroll by 16 px: damage %zu px / viewport %zu px (ratio %.3f)\n",
                         damage_area, viewport_area, ratio);
-            window.repaint();
-            CHECK(window.pending_damage().is_empty());
+            window.window().repaint();
+            CHECK(window.window().pending_damage().is_empty());
 
             // (10c) a shift of more than the viewport falls back to "damage and repaint": the pixels
             // cannot be moved, so the frame has to redraw instead of shifting.
             scroller->set_scroll_offset(point_t{ 0, 200 });
             CHECK(scroller->scroll_offset().y() == 200);
-            CHECK(!window.pending_damage().is_empty());
-            CHECK(window.pending_damage().area() >= viewport_area); // the whole viewport at least
-            window.repaint();
-            CHECK(window.pending_damage().is_empty());
+            // The fallback is a widget update: the tree records the whole viewport, and the queued
+            // request publishes and paints it.
+            CHECK(root->damage().area() >= viewport_area); // the whole viewport at least
+            const std::size_t frames_before_fallback = window.window().painted_frame_count();
+            drain_frame_requests(window);
+            CHECK(window.window().painted_frame_count() == frames_before_fallback + 1);
+            CHECK(window.window().pending_damage().is_empty());
+            CHECK(root->damage().is_empty());
         }
     }
 
@@ -935,7 +997,7 @@ int main(int argc, char** argv) {
     //
     // The host drives its controls on every pass, so the pass itself is the danger spot: a control that
     // kept its row must NOT be re-placed through set_geometry() (which requests a repaint), and neither
-    // paint() nor control() may call request_frame(). Part (a) reads the damage the pass records — it is
+    // paint_event() nor control() may call request_frame(). Part (a) reads the damage the pass records — it is
     // visible inside the frame handler, because the host drops its own record only at the end of the
     // pass. Part (b) runs the same host inside a real (offscreen) window and counts painted frames.
     {
@@ -966,7 +1028,7 @@ int main(int argc, char** argv) {
         for (int pass = 0; pass < 5; ++pass) {
             painter_t painter{ device };
             CHECK(painter.begin());
-            root.render(painter);
+            paint_tree(root, painter, region_t{ painter.clip_rect() });
             CHECK(painter.end());
             CHECK(root.damage().is_empty()); // the painted root consumed its record
         }
@@ -984,7 +1046,7 @@ int main(int argc, char** argv) {
             gui_application_t gui;
             CHECK(gui_application_t::is_video_initialized());
 
-            widget_window_t window{ "damage_idle_im", extent_t{ 120, 80 } };
+            widget_world_t window{ "damage_idle_im", extent_t{ 120, 80 } };
             auto* const root = new solid_widget_t{ color_t::white_color() };
             auto* const host = new im_host_t;
             host->set_parent(root);
@@ -997,29 +1059,31 @@ int main(int argc, char** argv) {
                 ++window_passes;
             });
             window.set_root_widget(root);
-            window.repaint(); // the first frame is full: it runs the host's pass once
+            drain_frame_requests(window); // the queued request paints the full first frame
             CHECK(window_passes == 1);
-            CHECK(window.pending_damage().is_empty());
+            CHECK(window.window().pending_damage().is_empty());
 
             // A PARTIAL frame over a small rectangle inside the host runs the pass too, but paints only
             // that rectangle: a pass that damages its own (larger) rectangle would leave the rest
             // behind, and the next idle frame would paint it. So this frame proves the pass damaged
             // nothing it did not paint.
             root->update(rect_t{ 12, 10, 4, 4 }); // root coordinates, inside the host's rectangle
-            CHECK(!window.pending_damage().is_empty());
-            window.repaint();
+            const std::size_t frames_before_partial = window.window().painted_frame_count();
+            drain_frame_requests(window);
+            CHECK(window.window().painted_frame_count() == frames_before_partial + 1);
             CHECK(window_passes == 2);
-            CHECK(window.pending_damage().is_empty());
+            CHECK(window.window().pending_damage().is_empty());
+            CHECK(root->damage().is_empty());
 
-            const std::size_t frames_before = window.painted_frame_count();
+            const std::size_t frames_before = window.window().painted_frame_count();
             for (int frame = 0; frame < 5; ++frame) {
-                window.repaint();
-                CHECK(window.pending_damage().is_empty());
+                window.window().repaint();
+                CHECK(window.window().pending_damage().is_empty());
             }
             // Nothing was damaged, so paint_frame() neither drew nor presented and the pass did not
             // even run: the host schedules no frame of its own.
-            CHECK(window.painted_frame_count() == frames_before);
-            const std::size_t idle_frames = window.painted_frame_count() - frames_before;
+            CHECK(window.window().painted_frame_count() == frames_before);
+            const std::size_t idle_frames = window.window().painted_frame_count() - frames_before;
             CHECK(window_passes == 2);
             CHECK(root->damage().is_empty());
             // The host owns no repaint record (it is an item_t driving a process, not a widget with
@@ -1029,19 +1093,20 @@ int main(int argc, char** argv) {
             // own rectangle.
             interaction_t move;
             move.mouse = point_t{ 4, 3 };
-            move.hovered = true;
-            CHECK(host->interact(move));
-            CHECK(!window.pending_damage().is_empty());
+            CHECK(dispatch_step(*host, move));
+            // The host's own record, read before the frame: it is what the queued request will publish.
+            CHECK(!root->damage().is_empty());
             const rect_t host_global = host->rect().translated(host->map_to_global(point_t{}));
-            CHECK(covers(window.pending_damage(), host_global));
-            CHECK(window.pending_damage().area() <= static_cast<std::size_t>(60 * 30));
-            window.repaint();
-            CHECK(window.painted_frame_count() == frames_before + 1);
+            CHECK(covers(root->damage(), host_global));
+            CHECK(root->damage().area() <= static_cast<std::size_t>(60 * 30));
+            drain_frame_requests(window); // the dispatch publishes the record and paints the frame
+            CHECK(window.window().painted_frame_count() == frames_before + 1);
             CHECK(window_passes == 3); // the replay pass ran
-            CHECK(window.pending_damage().is_empty());
+            CHECK(window.window().pending_damage().is_empty());
+            CHECK(root->damage().is_empty());
             std::printf("[damage] idle immediate host in a window: 5 idle frames -> %zu painted "
                         "frame(s), one pointer move -> %zu\n",
-                        idle_frames, window.painted_frame_count() - frames_before - idle_frames);
+                        idle_frames, window.window().painted_frame_count() - frames_before - idle_frames);
         }
     }
 
@@ -1070,13 +1135,13 @@ int main(int argc, char** argv) {
                 clip_recording_window_t window{ "damage_pixel_grid", requested };
                 auto* const root = new solid_widget_t{ color_t::white_color() };
                 window.host.set_root_widget(root);
+                window.clear_passes();
+                drain_frame_requests(window.host); // the queued request paints the full first frame
 
                 // (a1) The drawing target: the ui layer lays the root out to the device size in pixels.
                 CHECK((window.size() == requested));
                 CHECK((root->geometry() == rect_t{ 0, 0, requested.width(), requested.height() }));
 
-                window.clear_passes();
-                window.repaint();
                 // (a2) The frame painted ONE pass, clipped to exactly the whole client area, and
                 //      presented all of it: the damage grid IS the drawing target IS the backing
                 //      surface's extent.
@@ -1090,7 +1155,7 @@ int main(int argc, char** argv) {
                 //      grid: the frame never paints a pixel the surface does not have.
                 root->update(rect_t{ 190, 110, 40, 40 }); // the tree's space == the window's pixel space
                 window.clear_passes();
-                window.repaint();
+                drain_frame_requests(window.host); // the dispatch publishes and paints that record
                 CHECK(window.passes.size() == 1);
                 CHECK((window.passes.at(0) == rect_t{ 190, 110, 10, 10 }));
                 CHECK((window.passes.at(0).intersected(
@@ -1159,8 +1224,8 @@ int main(int argc, char** argv) {
                 at_converted->set_geometry(rect_t{ 150 - 8, 90 - 8, 16, 16 });
                 at_window->set_geometry(rect_t{ 100 - 8, 60 - 8, 16, 16 });
                 window.host.set_root_widget(root);
-                CHECK(!at_converted->is_hovered());
-                CHECK(!at_window->is_hovered());
+                CHECK(!at_converted->hovered());
+                CHECK(!at_window->hovered());
 
                 point_t converted{};
                 CHECK(motion_position(window, 100.0f, 60.0f, converted));
@@ -1168,9 +1233,9 @@ int main(int argc, char** argv) {
                 //      floor(100 * 300 / 200) = 150 and floor(60 * 180 / 120) = 90.
                 CHECK((converted == point_t{ 150, 90 }));
                 // (c2) The REAL hit test found the control that occupies (150,90) ...
-                CHECK(at_converted->is_hovered());
+                CHECK(at_converted->hovered());
                 // (c3) ... and NOT the control at the raw window point.
-                CHECK(!at_window->is_hovered());
+                CHECK(!at_window->hovered());
                 // (c4) The raw point names the other control, so (c2)/(c3) fail if the conversion is
                 //      removed or turned into the identity: the section is not a tautology.
                 const rect_t at_window_rect =

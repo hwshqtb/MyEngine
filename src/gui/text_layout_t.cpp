@@ -24,7 +24,7 @@ namespace hwshqtb::gui {
         };
     }
 
-    struct text_layout_t::impl {
+    struct text_layout_t::impl_t {
         /// @brief The segments, in text order.
         std::vector<segment_t> segments;
         /// @brief The runs handed out by runs(); each points into one segment's buffers.
@@ -36,7 +36,7 @@ namespace hwshqtb::gui {
     };
 
     text_layout_t::text_layout_t(std::string_view text, const font_t& font):
-        _impl(std::make_unique<impl>()) {
+        _impl(std::make_unique<impl_t>()) {
         font_engine_t* const primary = font_database_t::instance().engine_for(font);
         _impl->line_height = primary->ascent() + primary->descent() + primary->leading();
         if (text.empty()) {

@@ -47,13 +47,15 @@
 #include "hwshqtb/gui/region_t.h"
 #include "hwshqtb/gui/window_t.h"
 #include "hwshqtb/metaobject/any_t.h"
-#include "hwshqtb/ui/input_router_t.h"
+#include "hwshqtb/metaobject/core_application.h"
+#include "hwshqtb/ui/world_t.h"
 #include "hwshqtb/ui/item_model_t.h"
 #include "hwshqtb/ui/list_view_t.h"
 #include "hwshqtb/ui/scroll_bar_t.h"
 #include "hwshqtb/gui/font_database_t.h"
 #include "hwshqtb/ui/style_t.h"
 #include "hwshqtb/ui/widget_t.h"
+#include "step_dispatch_test.h"
 
 /// @brief The row band the views use right now: the resolved face's line band plus the vertical padding.
 /// @return The row height in pixels, derived from the CURRENT font face.
@@ -86,8 +88,8 @@ void check(bool ok, const char* what, int line) {
 
 /// @brief A test-side receiver for the tree's host requests: the body is a caller-provided lambda.
 /// @note std::function is fine HERE because this is test code; the LIBRARY's request channel is the
-///       event itself (item_t::set_request_receiver + PAINT / scroll_event_t), precisely so that the
-///       library never stores a callable.
+///       event itself (item_t::set_request_receiver + update_request_event_t / scroll_event_t),
+///       precisely so that the library never stores a callable.
 class request_sink_t final : public ::hwshqtb::metaobject::object_t {
 public:
     /// @brief The body run for a scroll request.
@@ -103,7 +105,7 @@ public:
             on_scroll(*static_cast<const scroll_event_t*>(request));
             return true;
         }
-        if (request->type() == ::hwshqtb::metaobject::event_type_enum::PAINT && on_paint) {
+        if (request->type() == ::hwshqtb::metaobject::event_type_enum::UPDATE_REQUEST && on_paint) {
             on_paint();
             return true;
         }
@@ -179,9 +181,8 @@ private:
 interaction_t press(point_t local, std::uint32_t modifiers = 0) {
     interaction_t in;
     in.mouse = local;
-    in.mouse_down = true;
+    in.buttons = mouse_button_flag::LEFT;
     in.mouse_pressed = true;
-    in.hovered = true;
     in.modifiers = modifiers;
     return in;
 }
@@ -190,7 +191,6 @@ interaction_t release(point_t local, bool inside, std::uint32_t modifiers = 0) {
     interaction_t in;
     in.mouse = local;
     in.mouse_released = true;
-    in.hovered = inside;
     in.modifiers = modifiers;
     return in;
 }
@@ -198,7 +198,6 @@ interaction_t release(point_t local, bool inside, std::uint32_t modifiers = 0) {
 interaction_t move(point_t local, bool inside = true) {
     interaction_t in;
     in.mouse = local;
-    in.hovered = inside;
     return in;
 }
 
@@ -214,7 +213,6 @@ interaction_t wheel_at(point_t local, point_t ticks) {
     interaction_t in;
     in.mouse = local;
     in.wheel = ticks;
-    in.hovered = true;
     return in;
 }
 
@@ -241,14 +239,14 @@ void paint_full(list_view_t& view) {
     painter_t painter{ image };
     painter.begin();
     painter.clear(color_t::white_color());
-    view.render(painter);
+    paint_tree(view, painter, region_t{ painter.clip_rect() });
     painter.end();
 }
 
 /// @brief Click @p local: press, then release inside. @p modifiers are the modifier bits of the step.
 void click(list_view_t& view, point_t local, std::uint32_t modifiers = 0) {
-    (void)view.interact(press(local, modifiers));
-    (void)view.interact(release(local, true, modifiers));
+    (void)dispatch_step(view, press(local, modifiers));
+    (void)dispatch_step(view, release(local, true, modifiers));
 }
 
 /// @brief A click row: the local y of row @p row's middle, at the given row height.
@@ -303,7 +301,7 @@ public:
         painter_t painter{ image };
         painter.begin();
         painter.clear(color_t::white_color());
-        view.render(painter);
+        paint_tree(view, painter, region_t{ painter.clip_rect() });
         painter.end();
         copy_all(image);
     }
@@ -322,7 +320,7 @@ public:
             painter.clear_clip();
             painter.set_clip(area);
             painter.clear(area, color_t::white_color());
-            view.render(painter);
+            paint_tree(view, painter, region_t{ painter.clip_rect() });
             painter.restore();
             painter.end();
             copy_rect(image, area);
@@ -498,7 +496,7 @@ public:
         _tracking = false;
     }
 
-    /// @brief The scroll sink of the tree: the host half of the fast path (widget_window_t's sink).
+    /// @brief The scroll sink of the tree: the host half of the fast path (widget_world_t's sink).
     /// @param view The scrolling view.
     /// @param rect The shifted rectangle, in window coordinates.
     /// @param dx The horizontal shift (the list never uses it).
@@ -568,7 +566,7 @@ void test_geometry_and_size() {
 
     scroll_bar_t* const bar = bar_of(view);
     CHECK(bar != nullptr);
-    CHECK(bar->is_visible()); // 100 * row_h() > 160
+    CHECK(bar->visible()); // 100 * row_h() > 160
     CHECK(bar->geometry() == (rect_t{ 226, 0, 14, 160 }));
     CHECK(bar->minimum() == 0);
     CHECK(bar->maximum() == 100 * expected_row_height - 160);
@@ -591,7 +589,7 @@ void test_geometry_and_size() {
     view.set_row_height(0);
     CHECK(view.row_height() == 1);
     CHECK(bar->maximum() == 0);
-    CHECK(!bar->is_visible());
+    CHECK(!bar->visible());
 }
 
 void test_virtualisation() {
@@ -612,7 +610,7 @@ void test_virtualisation() {
     painter_t row_painter{ painted };
     row_painter.begin();
     row_painter.clear(color_t::white_color());
-    view.render(row_painter);
+    paint_tree(view, row_painter, region_t{ row_painter.clip_rect() });
     row_painter.end();
     bool drew_text = false;
     for (int y = 0; y < view.row_height() && !drew_text; ++y) {
@@ -642,12 +640,13 @@ void test_virtualisation() {
 void test_keyboard() {
     std::printf("(3) keyboard navigation and automatic scrolling\n");
     probe_model_t model{ 100 };
-    list_view_t view;
+    list_view_t& view = *new list_view_t;
     view.set_geometry(rect_t{ 0, 0, 240, 160 });
     view.set_model(&model);
-    input_router_t router{ view };
-    router.set_focus(&view);
-    CHECK(view.has_focus());
+    world_t world;
+    world.add_item(&view);
+    world.set_focus(&view);
+    CHECK(view.focused());
 
     int activations = 0;
     int activated_row = -1;
@@ -656,47 +655,47 @@ void test_keyboard() {
         activated_row = row;
     });
 
-    CHECK(router.dispatch(key_step(interaction_t::down_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::down_key)));
     CHECK(view.current_row() == 0);
     CHECK(view.selected_rows() == std::vector<int>{ 0 });
     CHECK(view.scroll_offset().y() == 0);
 
     for (int step = 0; step < 5; ++step) {
-        CHECK(router.dispatch(key_step(interaction_t::down_key)));
+        CHECK(world.dispatch_input(key_step(interaction_t::down_key)));
     }
     CHECK(view.current_row() == 5);
     CHECK(view.scroll_offset().y() == 5 * row_h() + row_h() - 160); // row 5 was partly clipped
-    CHECK(router.dispatch(key_step(interaction_t::down_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::down_key)));
     CHECK(view.current_row() == 6);
     CHECK(view.scroll_offset().y() == 6 * row_h() + row_h() - 160);
 
-    CHECK(router.dispatch(key_step(interaction_t::up_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::up_key)));
     CHECK(view.current_row() == 5);
 
     // PageDown/PageUp move by the number of whole visible rows (160 / 30 == 5).
-    CHECK(router.dispatch(key_step(interaction_t::page_down_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::page_down_key)));
     CHECK(view.current_row() == 10);
     CHECK(view.scroll_offset().y() == 10 * row_h() + row_h() - 160);
-    CHECK(router.dispatch(key_step(interaction_t::page_up_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::page_up_key)));
     CHECK(view.current_row() == 5);
     CHECK(view.scroll_offset().y() == 5 * row_h());
 
-    CHECK(router.dispatch(key_step(interaction_t::end_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::end_key)));
     CHECK(view.current_row() == 99);
     CHECK(view.scroll_offset().y() == 100 * row_h() - 160);
-    CHECK(router.dispatch(key_step(interaction_t::home_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::home_key)));
     CHECK(view.current_row() == 0);
     CHECK(view.scroll_offset().y() == 0);
 
     // Enter activates the current row.
-    CHECK(router.dispatch(key_step(interaction_t::return_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::return_key)));
     CHECK(activations == 1);
     CHECK(activated_row == 0);
 
     // A key step without the focus is not the list's.
-    view.clear_focus();
-    CHECK(!view.has_focus());
-    CHECK(!router.dispatch(key_step(interaction_t::down_key)));
+    view.set_focused(false);
+    CHECK(!view.focused());
+    CHECK(!world.dispatch_input(key_step(interaction_t::down_key)));
     CHECK(view.current_row() == 0);
 }
 
@@ -709,29 +708,29 @@ void test_wheel() {
 
     const int step = default_style().pixel_metric(pixel_metric_enum::SCROLL_WHEEL_STEP);
     CHECK(step > 0);
-    CHECK(view.interact(wheel_step(point_t{ 0, -1 })));
+    CHECK(dispatch_step(view, wheel_step(point_t{ 0, -1 })));
     CHECK(view.scroll_offset().y() == step);
-    CHECK(view.interact(wheel_step(point_t{ 0, 1 })));
+    CHECK(dispatch_step(view, wheel_step(point_t{ 0, 1 })));
     CHECK(view.scroll_offset().y() == 0);
 
     // At the top a wheel away from the user changes nothing and is not consumed.
-    CHECK(!view.interact(wheel_step(point_t{ 0, 1 })));
+    CHECK(!dispatch_step(view, wheel_step(point_t{ 0, 1 })));
     CHECK(view.scroll_offset().y() == 0);
 
     // A huge step clamps to the bottom and is consumed.
-    CHECK(view.interact(wheel_step(point_t{ 0, -1000 })));
+    CHECK(dispatch_step(view, wheel_step(point_t{ 0, -1000 })));
     CHECK(view.scroll_offset().y() == 100 * row_h() - 160);
-    CHECK(!view.interact(wheel_step(point_t{ 0, -1 })));
+    CHECK(!dispatch_step(view, wheel_step(point_t{ 0, -1 })));
     CHECK(view.scroll_offset().y() == 100 * row_h() - 160);
 
     // A horizontal-only wheel is not this view's.
-    CHECK(!view.interact(wheel_step(point_t{ 1, 0 })));
+    CHECK(!dispatch_step(view, wheel_step(point_t{ 1, 0 })));
 }
 
 void test_click_and_activation() {
     std::printf("(5) click, current row, activation only on an internal release\n");
     probe_model_t model{ 100 };
-    list_view_t view;
+    list_view_t& view = *new list_view_t;
     view.set_geometry(rect_t{ 0, 0, 240, 160 });
     view.set_model(&model);
 
@@ -742,51 +741,51 @@ void test_click_and_activation() {
         activated_row = row;
     });
 
-    CHECK(view.interact(press(row_point(2))));
+    CHECK(dispatch_step(view, press(row_point(2))));
     CHECK(view.current_row() == 2);
     CHECK(view.selected_rows() == std::vector<int>{ 2 });
     CHECK(activations == 0); // a press does not activate
 
     // A release outside the list does not activate (the press still belongs to the list).
-    CHECK(view.interact(release(point_t{ 10, 300 }, false)));
+    CHECK(dispatch_step(view, release(point_t{ 10, 300 }, false)));
     CHECK(activations == 0);
 
     // A release on the pressed row activates exactly once.
-    CHECK(view.interact(press(row_point(3))));
-    CHECK(view.interact(release(row_point(3), true)));
+    CHECK(dispatch_step(view, press(row_point(3))));
+    CHECK(dispatch_step(view, release(row_point(3), true)));
     CHECK(activations == 1);
     CHECK(activated_row == 3);
 
     // A release on a different row does not activate.
-    CHECK(view.interact(press(row_point(4))));
-    CHECK(view.interact(release(point_t{ 10, view.rect().height() - 5 }, true))); // row 5's visible part
+    CHECK(dispatch_step(view, press(row_point(4))));
+    CHECK(dispatch_step(view, release(point_t{ 10, view.rect().height() - 5 }, true))); // row 5's visible part
     CHECK(activations == 1);
     CHECK(view.current_row() == 4);
 
     // The retained host's implicit grab delivers the release to the list even when the pointer left
     // its rectangle: row_activated() must still stay silent.
     activations = 0;
-    input_router_t router{ view };
+    world_t world;
+    world.add_item(&view);
 
-    // Hover is item state: a move sets it, and the router's "pointer can no longer reach the tree"
-    // clear drops the remembered row (and repaints exactly that row).
+    // Hover is the widget presentation state: a move sets it, and the router's "pointer can no longer reach the tree"
+    // clear drops the remembered row (and repaints exactly that row). The clear is the leave_event_t
+    // handler's work: a window reports the exit as that event.
     interaction_t hover_move;
     hover_move.mouse = point_t{ 10, 2 * row_h() + 5 };
-    hover_move.hovered = true;
-    CHECK(!router.dispatch(hover_move));
-    CHECK(view.is_hovered());
+    CHECK(!world.dispatch_input(hover_move));
+    CHECK(view.hovered());
     clear_damages(view);
-    router.clear_pointer_state();
-    CHECK(!view.is_hovered());
+    ::hwshqtb::gui::leave_event_t leave_notice;
+    (void)::hwshqtb::metaobject::core_application::send_event(&world, &leave_notice);
+    CHECK(!view.hovered());
     CHECK(covers(view.damage(), rect_t{ 0, 2 * row_h(), 226, row_h() }));
 
     interaction_t down = press(point_t{ 10, 2 * row_h() + 5 });
-    CHECK(router.dispatch(down));
-    CHECK(view.captures_pointer());
+    CHECK(world.dispatch_input(down));
     interaction_t up = release(point_t{ 10, 300 }, true);
-    CHECK(router.dispatch(up));
+    CHECK(world.dispatch_input(up));
     CHECK(activations == 0);
-    CHECK(!view.captures_pointer());
 
     // A click in the empty area below a short model clears the current row and the selection.
     probe_model_t short_model{ 3 };
@@ -795,7 +794,7 @@ void test_click_and_activation() {
     short_view.set_model(&short_model);
     short_view.set_current_row(1);
     CHECK(short_view.current_row() == 1);
-    CHECK(short_view.interact(press(point_t{ 10, 140 }))); // past the third row (90)
+    CHECK(dispatch_step(short_view, press(point_t{ 10, 140 }))); // past the third row (90)
     CHECK(short_view.current_row() == -1);
     CHECK(short_view.selected_rows().empty());
 }
@@ -803,7 +802,7 @@ void test_click_and_activation() {
 void test_selection_modes() {
     std::printf("(6) SINGLE / MULTI: Ctrl toggle, Shift range, anchor, real-change signal\n");
     probe_model_t model{ 50 };
-    list_view_t view;
+    list_view_t& view = *new list_view_t;
     view.set_geometry(rect_t{ 0, 0, 240, 160 });
     view.set_model(&model);
 
@@ -880,19 +879,20 @@ void test_selection_modes() {
     CHECK(current_signals == 0);
 
     // Shift + arrow keys extend from the anchor through the keyboard.
-    input_router_t router{ view };
-    router.set_focus(&view);
+    world_t world;
+    world.add_item(&view);
+    world.set_focus(&view);
     click_row_in_view(view, 2);
     CHECK(view.selected_rows() == std::vector<int>{ 2 });
-    CHECK(router.dispatch(key_step(interaction_t::down_key,
+    CHECK(world.dispatch_input(key_step(interaction_t::down_key,
                                    modifiers_of(modifier_flag::SHIFT))));
     CHECK(view.current_row() == 3);
     CHECK((view.selected_rows() == std::vector<int>{ 2, 3 }));
-    CHECK(router.dispatch(key_step(interaction_t::down_key,
+    CHECK(world.dispatch_input(key_step(interaction_t::down_key,
                                    modifiers_of(modifier_flag::SHIFT))));
     CHECK(view.current_row() == 4);
     CHECK((view.selected_rows() == std::vector<int>{ 2, 3, 4 }));
-    CHECK(router.dispatch(key_step(interaction_t::up_key,
+    CHECK(world.dispatch_input(key_step(interaction_t::up_key,
                                    modifiers_of(modifier_flag::SHIFT))));
     CHECK(view.current_row() == 3);
     CHECK((view.selected_rows() == std::vector<int>{ 2, 3 }));
@@ -933,7 +933,7 @@ void test_model_notifications() {
     list_view_t small_view;
     small_view.set_geometry(rect_t{ 0, 0, 240, 160 });
     small_view.set_model(&small);
-    CHECK(!bar_of(small_view)->is_visible());
+    CHECK(!bar_of(small_view)->visible());
     small.set_rows(20);
     clear_damages(small_view);
     small.notify_rows_inserted(3, 17);
@@ -941,7 +941,7 @@ void test_model_notifications() {
     CHECK(covers(small_view.damage(), rect_t{ 0, 0, 240, 160 }));
     CHECK(small_view.damage().area()
           == static_cast<std::size_t>(240 * 160));
-    CHECK(bar_of(small_view)->is_visible());
+    CHECK(bar_of(small_view)->visible());
     CHECK(bar_of(small_view)->maximum() == 20 * row_h() - 160);
     CHECK(bar_of(small_view)->geometry() == (rect_t{ 226, 0, 14, 160 }));
 
@@ -982,7 +982,7 @@ void test_model_notifications() {
     CHECK(reset_view.current_row() == -1);
     CHECK(reset_view.scroll_offset() == (point_t{ 0, 0 }));
     CHECK(reset_view.selected_rows().empty());
-    CHECK(!bar_of(reset_view)->is_visible());
+    CHECK(!bar_of(reset_view)->visible());
     CHECK(bar_of(reset_view)->maximum() == 0);
     CHECK(covers(reset_view.damage(), rect_t{ 0, 0, 240, 160 }));
 }
@@ -998,13 +998,13 @@ void test_empty_and_shrink() {
     CHECK(view.current_row() == -1);
     CHECK(view.selected_rows().empty());
     CHECK(view.scroll_offset() == (point_t{ 0, 0 }));
-    CHECK(!bar_of(view)->is_visible());
+    CHECK(!bar_of(view)->visible());
     CHECK(bar_of(view)->maximum() == 0);
     CHECK(view.size_hint() == (extent_t{ 160, 160 }));
     empty.forget_calls();
     paint_full(view);
     CHECK(empty.data_calls == 0);
-    CHECK(!view.interact(wheel_step(point_t{ 0, -1 })));
+    CHECK(!dispatch_step(view, wheel_step(point_t{ 0, -1 })));
     view.scroll_to_row(0); // out of range: ignored
     CHECK(view.scroll_offset() == (point_t{ 0, 0 }));
 
@@ -1027,7 +1027,7 @@ void test_empty_and_shrink() {
     CHECK(shrink.current_row() == 2);
     CHECK(shrink.selected_rows() == std::vector<int>{ 2 });
     CHECK(shrink.scroll_offset().y() == 0);
-    CHECK(!bar_of(shrink)->is_visible());
+    CHECK(!bar_of(shrink)->visible());
 
     // To zero rows empties the view.
     model.set_rows(0);
@@ -1035,7 +1035,7 @@ void test_empty_and_shrink() {
     CHECK(shrink.current_row() == -1);
     CHECK(shrink.selected_rows().empty());
     CHECK(shrink.scroll_offset().y() == 0);
-    CHECK(!bar_of(shrink)->is_visible());
+    CHECK(!bar_of(shrink)->visible());
 
     // The model dies while installed: the view forgets it and resets its state.
     auto* const dying = new probe_model_t{ 12 };
@@ -1049,7 +1049,7 @@ void test_empty_and_shrink() {
     CHECK(survivor.current_row() == -1);
     CHECK(survivor.selected_rows().empty());
     CHECK(survivor.scroll_offset().y() == 0);
-    CHECK(!bar_of(survivor)->is_visible());
+    CHECK(!bar_of(survivor)->visible());
 }
 
 void test_scroll_bar_sync() {
@@ -1061,7 +1061,7 @@ void test_scroll_bar_sync() {
 
     scroll_bar_t* const bar = bar_of(view);
     CHECK(bar != nullptr);
-    CHECK(bar->is_visible());
+    CHECK(bar->visible());
     CHECK(bar->geometry() == (rect_t{ 226, 0, 14, 160 }));
     CHECK(bar->minimum() == 0);
     CHECK(bar->maximum() == 10 * row_h() - 160);
@@ -1114,7 +1114,7 @@ void test_scroll_bar_sync() {
     // Those lines are repainted in place, so the viewport's interior is still not repainted.
     shifts = 0;
     clear_damages(view);
-    CHECK(view.interact(wheel_step(point_t{ 0, 1 }))); // a wheel away from the user scrolls up
+    CHECK(dispatch_step(view, wheel_step(point_t{ 0, 1 }))); // a wheel away from the user scrolls up
     CHECK(view.scroll_offset().y() == 200 - default_style().pixel_metric(pixel_metric_enum::SCROLL_WHEEL_STEP));
     CHECK(shifts == 1);
     CHECK(last_dy == default_style().pixel_metric(pixel_metric_enum::SCROLL_WHEEL_STEP));
@@ -1144,7 +1144,7 @@ void test_scroll_bar_sync() {
     // Reset hides the bar again.
     model.set_rows(2);
     model.notify_model_reset();
-    CHECK(!bar->is_visible());
+    CHECK(!bar->visible());
     CHECK(bar->maximum() == 0);
     CHECK(bar->value() == 0);
 }
@@ -1152,17 +1152,18 @@ void test_scroll_bar_sync() {
 void test_fast_hover_move() {
     std::printf("(10) a fast hover move leaves exactly one hovered row after the next frame\n");
     probe_model_t model{ 100 };
-    list_view_t view;
+    list_view_t& view = *new list_view_t;
     view.set_geometry(rect_t{ 0, 0, 240, 160 });
     view.set_model(&model);
-    input_router_t router{ view };
+    world_t world;
+    world.add_item(&view);
 
     frame_surface_t surface{ extent_t{ 240, 160 } };
     surface.paint_whole(view);
 
     // Frame 1: the pointer rests on row 2 and the frame paints that hover.
-    CHECK(!router.dispatch(move(row_point(2))));
-    CHECK(view.is_hovered());
+    CHECK(!world.dispatch_input(move(row_point(2))));
+    CHECK(view.hovered());
     CHECK(surface.paint_damage(view) > 0);
     CHECK(pixel_is(surface, 200, row_sample_y(2, row_h(), 0), row_hover_fill_color));
     clear_damages(view);
@@ -1170,9 +1171,9 @@ void test_fast_hover_move() {
     // Frame 2: one motion batch, the pointer sweeps 3 -> 4 -> 5 with no frame in between. Row 5 is
     // the one only partly visible under the 160-pixel viewport, so its centre is at y = view.rect().height() - 5.
     for (int row = 3; row <= 5; ++row) {
-        CHECK(!router.dispatch(move(row == 5 ? point_t{ 10, view.rect().height() - 5 } : row_point(row))));
+        CHECK(!world.dispatch_input(move(row == 5 ? point_t{ 10, view.rect().height() - 5 } : row_point(row))));
     }
-    CHECK(view.is_hovered());
+    CHECK(view.hovered());
 
     // The frame that follows must repaint the row the pointer LEFT (row 2, painted by frame 1) as
     // well as the one it reached.
@@ -1203,7 +1204,7 @@ void test_partial_row_drawn_then_clipped() {
     painter_t painter{ image };
     painter.begin();
     painter.clear(color_t::white_color());
-    view.render(painter);
+    paint_tree(view, painter, region_t{ painter.clip_rect() });
     painter.end();
 
     // The row background covers the row's whole visible remainder, down to the viewport's last row;
@@ -1259,7 +1260,7 @@ void test_scroll_fast_path_matches_full_repaint() {
     // partly visible and the shift's result can only match if the rows are painted position-relative.
     // The pointer stays over the list while it scrolls, so the hover row moves with the content and
     // the frame has to repaint the old and the new hover band as well.
-    CHECK(view.interact(wheel_at(point_t{ 10, 75 }, point_t{ 0, -1 })));
+    CHECK(dispatch_step(view, wheel_at(point_t{ 10, 75 }, point_t{ 0, -1 })));
     CHECK(view.scroll_offset().y() > 0);
     CHECK(view.scroll_offset().y() % view.row_height() != 0);
     CHECK(host.shifts == 1);
@@ -1267,9 +1268,9 @@ void test_scroll_fast_path_matches_full_repaint() {
     frame_matches_full_repaint("wheel down 16");
 
     // A second step, then back up across the old top row, then a bar drag of 45 pixels.
-    CHECK(view.interact(wheel_at(point_t{ 10, 105 }, point_t{ 0, -1 })));
+    CHECK(dispatch_step(view, wheel_at(point_t{ 10, 105 }, point_t{ 0, -1 })));
     frame_matches_full_repaint("wheel down 32");
-    CHECK(view.interact(wheel_at(point_t{ 10, 65 }, point_t{ 0, 1 })));
+    CHECK(dispatch_step(view, wheel_at(point_t{ 10, 65 }, point_t{ 0, 1 })));
     frame_matches_full_repaint("wheel up 16");
     scroll_bar_t* const bar = bar_of(view);
     CHECK(bar != nullptr);
@@ -1298,10 +1299,10 @@ void test_scroll_fast_path_matches_full_repaint() {
         burst_host(burst, scroll.area(), scroll.dx(), scroll.dy());
     };
     burst.set_request_receiver(&burst_scroll_sink);
-    CHECK(!burst.interact(move(point_t{ 10, 75 }))); // hover row 2
+    CHECK(!dispatch_step(burst, move(point_t{ 10, 75 }))); // hover row 2
     burst_surface.paint_whole(burst);                // frame: the hover reaches the pixels
-    CHECK(burst.interact(wheel_at(point_t{ 10, 75 }, point_t{ 0, -1 })));
-    CHECK(burst.interact(wheel_at(point_t{ 10, 75 }, point_t{ 0, -1 })));
+    CHECK(dispatch_step(burst, wheel_at(point_t{ 10, 75 }, point_t{ 0, -1 })));
+    CHECK(dispatch_step(burst, wheel_at(point_t{ 10, 75 }, point_t{ 0, -1 })));
     CHECK(burst.scroll_offset().y() == 2 * default_style().pixel_metric(
                                                 pixel_metric_enum::SCROLL_WHEEL_STEP));
     CHECK(burst_host.shifts == 2);
@@ -1320,12 +1321,13 @@ void test_scroll_fast_path_matches_full_repaint() {
 void test_current_row_change_repaints_both_rows() {
     std::printf("(13) a current-row/selection change repaints the old and the new row\n");
     probe_model_t model{ 100 };
-    list_view_t view;
+    list_view_t& view = *new list_view_t;
     view.set_geometry(rect_t{ 0, 0, 240, 160 });
     view.set_model(&model);
-    input_router_t router{ view };
-    router.set_focus(&view);
-    CHECK(view.has_focus());
+    world_t world;
+    world.add_item(&view);
+    world.set_focus(&view);
+    CHECK(view.focused());
 
     frame_surface_t surface{ extent_t{ 240, 160 } };
     surface.paint_whole(view);
@@ -1333,12 +1335,12 @@ void test_current_row_change_repaints_both_rows() {
 
     // The keyboard walks the current row down while every row is already visible: nothing scrolls,
     // so no scroll damage can hide the fact that the highlight moved to another row.
-    CHECK(router.dispatch(key_step(interaction_t::down_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::down_key)));
     CHECK(view.current_row() == 0);
     CHECK(surface.paint_damage(view) > 0);
     CHECK(pixel_is(surface, 200, row_sample_y(0, row_h(), 0), row_selected_fill_color));
 
-    CHECK(router.dispatch(key_step(interaction_t::down_key)));
+    CHECK(world.dispatch_input(key_step(interaction_t::down_key)));
     CHECK(view.current_row() == 1);
     CHECK(surface.paint_damage(view) > 0);
 
@@ -1356,7 +1358,7 @@ void test_current_row_change_repaints_both_rows() {
     view.set_selection_mode(selection_mode_enum::MULTI);
     surface.paint_whole(view);
     clear_damages(view);
-    CHECK(router.dispatch(
+    CHECK(world.dispatch_input(
         key_step(interaction_t::down_key, modifiers_of(modifier_flag::SHIFT))));
     CHECK(view.current_row() == 2);
     CHECK((view.selected_rows() == std::vector<int>{ 1, 2 }));
@@ -1388,6 +1390,59 @@ void test_current_row_change_repaints_both_rows() {
     CHECK(pixel_is(surface, 200, 4 * row_h(), row_current_outline_color));
 }
 
+/// @brief A model whose DISPLAY payload is an OWNED std::string (not a view of storage elsewhere).
+class owned_text_model_t final: public item_model_t {
+public:
+    /// @brief Whether data() answers the std::string form; false answers the std::string_view form.
+    bool owned = true;
+
+    int row_count() const override {
+        return 1;
+    }
+
+    any_t data(int row, item_role_enum role) const override {
+        if (row != 0 || role != item_role_enum::DISPLAY) {
+            return any_t{};
+        }
+        if (owned) {
+            return any_t(std::string("same text"));
+        }
+        return any_t(std::string_view("same text"));
+    }
+};
+
+/// @brief The one DISPLAY-text extraction must serve both payload forms: a std::string payload is
+///        painted exactly like a std::string_view payload (the owned copy keeps the text alive).
+void test_owned_and_viewed_text_payloads() {
+    const auto text_pixel_count = [](bool owned) {
+        owned_text_model_t model;
+        model.owned = owned;
+        list_view_t view;
+        view.set_model(&model);
+        view.set_geometry(rect_t{ 0, 0, 240, 160 });
+        image_t image{ extent_t{ 240, 160 } };
+        painter_t painter{ image };
+        painter.begin();
+        painter.clear(color_t::white_color());
+        paint_tree(view, painter, region_t{ painter.clip_rect() });
+        painter.end();
+        int count = 0;
+        for (int y = 0; y < 160; ++y) {
+            for (int x = 0; x < 240; ++x) {
+                if (image.pixel(x, y) == row_text_color) {
+                    ++count;
+                }
+            }
+        }
+        return count;
+    };
+
+    const int viewed = text_pixel_count(false);
+    const int owned = text_pixel_count(true);
+    CHECK(viewed > 0); // the row's text really reaches the pixels
+    CHECK(owned == viewed); // an owned std::string payload paints the same text
+}
+
 }  // namespace list_view_test
 
 int main() {
@@ -1407,6 +1462,7 @@ int main() {
     test_partial_row_drawn_then_clipped();
     test_scroll_fast_path_matches_full_repaint();
     test_current_row_change_repaints_both_rows();
+    test_owned_and_viewed_text_payloads();
     // ---- dual-face verification --------------------------------------------------------------
     // The SAME font-independent assertions run under both faces: the built-in bitmap face and the
     // platform UI face. If any of them had a number baked in, the second pass would fail (the line

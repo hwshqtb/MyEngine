@@ -1,14 +1,14 @@
-// M3b: the unified setter/User-event rule, group_box_t and tab_widget_t.
+// M3b: the unified setter/USER-property rule, group_box_t and tab_widget_t.
 //
 // The acceptance criteria as executable checks:
-//  1. the unified rule: a setter emits the state-change signal only when the value really changes and
-//     NEVER raises the User property; the control's own user action (click/drag/key) emits the signal
-//     AND raises the User event for that frame — checked for check_box_t, radio_button_t, slider_t,
-//     scroll_bar_t and (unchanged) progress_bar_t;
+//  1. the unified rule: a setter emits the state-change signal only when the value really changes; the
+//     control's own user action writes through the same setter (one signal) and changes the same
+//     state; the class's USER property is that state — checked for check_box_t, radio_button_t,
+//     slider_t, scroll_bar_t and (unchanged) progress_bar_t;
 //  2. the shared orientation_enum: progress_bar_t, slider_t and scroll_bar_t all speak it;
 //  3. group_box_t: title/title_changed, the content area (inset by the border and the title strip),
 //     the layout applied to the content area, size_hint/minimum_size_hint following the title and the
-//     child hint, not focusable, no User property;
+//     child hint, not focusable, no USER property;
 //  4. tab_widget_t: add/remove pages, the current page is the only visible one and gets the content
 //     rectangle, click/Left/Right/Home/End switching, current_changed only on a real change, the
 //     keyboard refused while a control inside the current page has the focus, size_hint from the
@@ -36,7 +36,6 @@
 #include "hwshqtb/ui/box_layout_t.h"
 #include "hwshqtb/ui/check_box_t.h"
 #include "hwshqtb/ui/group_box_t.h"
-#include "hwshqtb/ui/input_router_t.h"
 #include "hwshqtb/ui/progress_bar_t.h"
 #include "hwshqtb/ui/push_button_t.h"
 #include "hwshqtb/ui/radio_button_t.h"
@@ -45,6 +44,8 @@
 #include "hwshqtb/ui/style_t.h"
 #include "hwshqtb/ui/tab_widget_t.h"
 #include "hwshqtb/ui/widget_t.h"
+#include "hwshqtb/ui/world_t.h"
+#include "step_dispatch_test.h"
 
 using namespace hwshqtb::gui;
 using namespace hwshqtb::metaobject;
@@ -65,7 +66,7 @@ void check(bool ok, const char* what, int line) {
 
 #define CHECK(...) check((__VA_ARGS__), #__VA_ARGS__, __LINE__)
 
-/// @brief The User property's current value of @p widget (false when the class declares none).
+/// @brief The bool USER property's current value of @p widget (false when the class declares none).
 bool user_bool(widget_t& widget) {
     const meta_property_t user = widget.meta_object()->user_property();
     if (!user.is_valid()) {
@@ -74,12 +75,20 @@ bool user_bool(widget_t& widget) {
     return user.read(widget).get<bool>();
 }
 
+/// @brief The int USER property's current value of @p widget (0 when the class declares none).
+int user_int(widget_t& widget) {
+    const meta_property_t user = widget.meta_object()->user_property();
+    if (!user.is_valid()) {
+        return 0;
+    }
+    return user.read(widget).get<int>();
+}
+
 interaction_t press(point_t local) {
     interaction_t in;
     in.mouse = local;
-    in.mouse_down = true;
+    in.buttons = mouse_button_flag::LEFT;
     in.mouse_pressed = true;
-    in.hovered = true;
     return in;
 }
 
@@ -87,15 +96,15 @@ interaction_t release(point_t local, bool inside) {
     interaction_t in;
     in.mouse = local;
     in.mouse_released = true;
-    in.hovered = inside;
     return in;
 }
 
 interaction_t move(point_t local, bool down) {
     interaction_t in;
     in.mouse = local;
-    in.mouse_down = down;
-    in.hovered = true;
+    if (down) {
+        in.buttons = mouse_button_flag::LEFT;
+    }
     return in;
 }
 
@@ -144,44 +153,48 @@ int main() {
     (void)meta_type_t::register_type<bool>();
     (void)meta_type_t::register_type<std::string_view>();
 
-    std::printf("== M3b: setter/User-event rule + orientation_enum + group_box + tab_widget ==\n");
+    std::printf("== M3b: setter/USER-property rule + orientation_enum + group_box + tab_widget ==\n");
 
     // -----------------------------------------------------------------------
-    // (1) The unified rule: setter = state signal only; user action = signal AND User event.
+    // (1) The unified rule: a setter announces a real change with the property's notifier signal, and
+    //     the class's USER property is the state itself (what the immediate host's control() returns).
     // -----------------------------------------------------------------------
     {
         // (1a) check_box_t.
         widget_t root;
         check_box_t box{ &root };
         box.set_geometry(rect_t{ 0, 0, 120, 26 });
-        int toggles = 0;
+        const meta_property_t user = check_box_t::static_meta_object.user_property();
+        CHECK(user.is_valid());
+        CHECK(user.name() == "checked");
+        CHECK(user.is_writable());          // a writable USER property is the snapshotted state
+        int changes = 0;
         bool last_checked = false;
-        box.connect("toggled(bool) const", [&toggles, &last_checked](bool checked) {
-            ++toggles;
+        box.connect("checked_changed(bool) const", [&changes, &last_checked](bool checked) {
+            ++changes;
             last_checked = checked;
         });
         box.set_checked(true);
-        CHECK(box.is_checked());
-        CHECK(toggles == 1 && last_checked);
-        CHECK(!box.toggled());              // a setter never raises the User event
-        CHECK(!user_bool(box));
+        CHECK(box.checked());
+        CHECK(changes == 1 && last_checked);
+        CHECK(user_bool(box));              // USER property == the state
         box.set_checked(true);              // no real change: no signal
-        CHECK(toggles == 1);
+        CHECK(changes == 1);
         box.set_checked(false);
-        CHECK(toggles == 2 && !last_checked);
-        CHECK(!box.toggled());
-        // The user's click does BOTH.
-        CHECK(box.interact(press(point_t{ 6, 13 })));
-        CHECK(box.interact(release(point_t{ 6, 13 }, true)));
-        CHECK(toggles == 3 && last_checked);
-        CHECK(box.toggled());
+        CHECK(changes == 2 && !last_checked);
+        CHECK(!user_bool(box));
+        // The user's click writes the same state through the same setter: one signal, one state.
+        CHECK(dispatch_step(box, press(point_t{ 6, 13 })));
+        CHECK(dispatch_step(box, release(point_t{ 6, 13 }, true)));
+        CHECK(box.checked());
+        CHECK(changes == 3 && last_checked);
         CHECK(user_bool(box));
-        CHECK(!box.interact(move(point_t{ 6, 13 }, false)));
-        CHECK(!box.toggled());              // the next driven frame clears the User event
-        CHECK(toggles == 3);                // ... but it does not emit again
+        CHECK(!dispatch_step(box, move(point_t{ 6, 13 }, false)));
+        CHECK(changes == 3);                // a driven frame with no change emits nothing
+        CHECK(box.checked());
     }
 
-    // (1b) radio_button_t: the setter signals itself and clears the peers; no User event anywhere.
+    // (1b) radio_button_t: the setter signals its own change and clears the peers; no second channel.
     {
         widget_t root;
         radio_button_t a{ &root };
@@ -189,35 +202,44 @@ int main() {
         root.set_geometry(rect_t{ 0, 0, 120, 60 });
         a.set_geometry(rect_t{ 0, 0, 120, 26 });
         b.set_geometry(rect_t{ 0, 30, 120, 26 });
+        const meta_property_t user = radio_button_t::static_meta_object.user_property();
+        CHECK(user.is_valid());
+        CHECK(user.name() == "checked");
+        CHECK(user.is_writable());
         int a_true = 0;
         int a_false = 0;
         int b_true = 0;
         int b_false = 0;
-        a.connect("toggled(bool) const", [&a_true, &a_false](bool checked) {
+        a.connect("checked_changed(bool) const", [&a_true, &a_false](bool checked) {
             (checked ? a_true : a_false) += 1;
         });
-        b.connect("toggled(bool) const", [&b_true, &b_false](bool checked) {
+        b.connect("checked_changed(bool) const", [&b_true, &b_false](bool checked) {
             (checked ? b_true : b_false) += 1;
         });
         a.set_checked(true);
         CHECK(a_true == 1 && b_true == 0);  // the setter signals its own change
-        CHECK(!a.toggled());                // ... without a User event
-        CHECK(!user_bool(a));
+        CHECK(a.checked() && !b.checked()); // ... and the state is the USER property
+        CHECK(user_bool(a) && !user_bool(b));
         b.set_checked(true);
         CHECK(b_true == 1 && a_false == 1); // ... and its own change clears the announced peer
-        CHECK(!b.toggled() && !a.toggled());
-        // The user's click on A: A's signal + A's User event, B's clear signal + no B User event.
-        CHECK(a.interact(press(point_t{ 6, 13 })));
-        CHECK(a.interact(release(point_t{ 6, 13 }, true)));
+        CHECK(!a.checked() && b.checked());
+        CHECK(!user_bool(a) && user_bool(b));
+        // The user's click on A: A's state signal and B's clear signal; the states move.
+        CHECK(dispatch_step(a, press(point_t{ 6, 13 })));
+        CHECK(dispatch_step(a, release(point_t{ 6, 13 }, true)));
         CHECK(a_true == 2 && b_false == 1);
-        CHECK(a.toggled() && !b.toggled());
+        CHECK(a.checked() && !b.checked());
         CHECK(user_bool(a) && !user_bool(b));
     }
 
-    // (1c) slider_t: set_value signals on a real change only; a user press does both.
+    // (1c) slider_t: set_value signals on a real change only; a user press writes the same state.
     {
         slider_t slider;
         slider.set_geometry(rect_t{ 0, 0, 120, 18 });
+        const meta_property_t user = slider_t::static_meta_object.user_property();
+        CHECK(user.is_valid());
+        CHECK(user.name() == "value");
+        CHECK(user.is_writable());
         int changes = 0;
         int last_value = -1;
         slider.connect("value_changed(int) const", [&changes, &last_value](int value) {
@@ -226,49 +248,52 @@ int main() {
         });
         slider.set_value(50);
         CHECK(changes == 1 && last_value == 50);
-        CHECK(!slider.value_changed());     // no User event from the setter
+        CHECK(user_int(slider) == 50);      // USER property == the current value
         slider.set_value(50);               // no real change: no signal
         CHECK(changes == 1);
         slider.set_range(10, 20);           // the clamp moves 50 -> 20: one state signal
         CHECK(slider.value() == 20);
         CHECK(changes == 2 && last_value == 20);
-        CHECK(!slider.value_changed());
+        CHECK(user_int(slider) == 20);
         slider.set_range(0, 100);           // the value stays inside: no signal
         CHECK(changes == 2);
-        // A user press at the far right changes the value and raises the User event.
-        CHECK(slider.interact(press(point_t{ 114, 9 })));
+        // A user press at the far right changes the value through the same setter.
+        CHECK(dispatch_step(slider, press(point_t{ 114, 9 })));
         CHECK(slider.value() == 100);
         CHECK(changes == 3);
-        CHECK(slider.value_changed());
-        CHECK(user_bool(slider));
-        CHECK(slider.interact(release(point_t{ 114, 9 }, true)));
-        CHECK(!slider.interact(move(point_t{ 60, 9 }, false)));
-        CHECK(!slider.value_changed());
+        CHECK(user_int(slider) == 100);
+        CHECK(dispatch_step(slider, release(point_t{ 114, 9 }, true)));
+        CHECK(!dispatch_step(slider, move(point_t{ 60, 9 }, false)));
+        CHECK(changes == 3);                // a driven frame with no change emits nothing
+        CHECK(slider.value() == 100);
     }
 
-    // (1d) scroll_bar_t: set_value signals on a real change; a groove page does both.
+    // (1d) scroll_bar_t: set_value signals on a real change; a groove page writes the same state.
     {
         scroll_bar_t bar;
         bar.set_geometry(rect_t{ 0, 0, 14, 120 });
+        const meta_property_t user = scroll_bar_t::static_meta_object.user_property();
+        CHECK(user.is_valid());
+        CHECK(user.name() == "value");
+        CHECK(user.is_writable());
         int changes = 0;
         bar.connect("value_changed(int) const", [&changes]() { ++changes; });
         bar.set_value(30);
         CHECK(changes == 1);
-        CHECK(!bar.value_changed());
+        CHECK(user_int(bar) == 30);
         bar.set_value(30);
         CHECK(changes == 1);
         // The handle for value 30 sits at 31..46; a press below it pages +10.
-        CHECK(bar.interact(press(point_t{ 7, 100 })));
+        CHECK(dispatch_step(bar, press(point_t{ 7, 100 })));
         CHECK(bar.value() == 40);
         CHECK(changes == 2);
-        CHECK(bar.value_changed());
-        CHECK(user_bool(bar));
-        CHECK(!bar.interact(release(point_t{ 7, 100 }, true)));
-        CHECK(!bar.interact(move(point_t{ 7, 100 }, false)));
-        CHECK(!bar.value_changed());
+        CHECK(user_int(bar) == 40);
+        CHECK(!dispatch_step(bar, release(point_t{ 7, 100 }, true)));
+        CHECK(!dispatch_step(bar, move(point_t{ 7, 100 }, false)));
+        CHECK(changes == 2);                // a driven frame with no change emits nothing
     }
 
-    // (1e) progress_bar_t already followed the rule: a setter signals, and it has no User property.
+    // (1e) progress_bar_t already followed the rule: a setter signals, and it has no USER property.
     {
         progress_bar_t bar;
         int changes = 0;
@@ -370,7 +395,7 @@ int main() {
         // A PROPERTY, not the tuned number: a tab strip has to hold a whole line box.
         CHECK(tab_height >= ::hwshqtb::gui::font_metrics_t{}.line_height());
 
-        tab_widget_t tabs;
+        tab_widget_t& tabs = *new tab_widget_t;
         CHECK(tabs.focus_policy() == focus_policy_enum::STRONG_FOCUS);
         CHECK(!tab_widget_t::static_meta_object.user_property().is_valid());
         CHECK(tabs.count() == 0 && tabs.current_index() == -1);
@@ -389,12 +414,12 @@ int main() {
         tabs.add_tab(page_a, "A");
         CHECK(tabs.count() == 1 && tabs.current_index() == 0);
         CHECK(current_signals == 1 && last_index == 0); // the first page becomes current
-        CHECK(page_a->parent() == &tabs && page_a->is_visible());
+        CHECK(page_a->parent() == &tabs && page_a->visible());
         CHECK(tabs.tab_title(0) == "A" && tabs.page_at(0) == page_a);
         tabs.add_tab(page_b, "B");
         CHECK(tabs.count() == 2 && tabs.current_index() == 0);
         CHECK(current_signals == 1);                     // a later page changes nothing
-        CHECK(!page_b->is_visible());
+        CHECK(!page_b->visible());
         tabs.add_tab(page_b, "B");                       // a duplicate is ignored
         CHECK(tabs.count() == 2);
         tabs.add_tab(nullptr, "X");                      // nullptr is ignored
@@ -406,53 +431,54 @@ int main() {
         CHECK(tabs.size_hint() == extent_t{ 120, 40 + tab_height }); // the largest page hint
 
         // The tab widths follow the titles: "A" and "B" are 6 + 2 * 8 = 22 px each.
-        CHECK(tabs.interact(press(point_t{ 30, 10 })));  // inside tab 1
+        CHECK(dispatch_step(tabs, press(point_t{ 30, 10 })));  // inside tab 1
         CHECK(tabs.current_index() == 1);
         CHECK(current_signals == 2 && last_index == 1);
-        CHECK(page_b->is_visible() && !page_a->is_visible());
+        CHECK(page_b->visible() && !page_a->visible());
         CHECK(page_b->geometry() == tabs.content_rect());
-        CHECK(tabs.interact(release(point_t{ 30, 10 }, true))); // the bar press owns the release
-        CHECK(!tabs.interact(press(point_t{ 5, 50 })));         // below the bar: not the widget's
-        CHECK(tabs.interact(press(point_t{ 5, 10 })));          // inside tab 0
+        CHECK(dispatch_step(tabs, release(point_t{ 30, 10 }, true))); // the bar press owns the release
+        CHECK(!dispatch_step(tabs, press(point_t{ 5, 50 })));         // below the bar: not the widget's
+        CHECK(dispatch_step(tabs, press(point_t{ 5, 10 })));          // inside tab 0
         CHECK(tabs.current_index() == 0);
-        CHECK(tabs.interact(release(point_t{ 5, 10 }, true)));
+        CHECK(dispatch_step(tabs, release(point_t{ 5, 10 }, true)));
         // A bar click that hits no tab is consumed but keeps the current page.
         const int signals_before_bar = current_signals;
-        CHECK(tabs.interact(press(point_t{ 150, 10 })));
+        CHECK(dispatch_step(tabs, press(point_t{ 150, 10 })));
         CHECK(tabs.current_index() == 0);
         CHECK(current_signals == signals_before_bar);
-        CHECK(tabs.interact(release(point_t{ 150, 10 }, true)));
+        CHECK(dispatch_step(tabs, release(point_t{ 150, 10 }, true)));
 
         // Keyboard: Left/Right/Home/End; a clamped move is consumed but changes nothing.
-        input_router_t router{ tabs };
-        router.set_focus(&tabs);
-        CHECK(tabs.has_focus());
-        CHECK(router.dispatch(key_press(interaction_t::right_key)));
+        world_t world;
+        world.add_item(&tabs);
+        tabs.set_focused(true);
+        CHECK(tabs.focused());
+        CHECK(world.dispatch_input(key_press(interaction_t::right_key)));
         CHECK(tabs.current_index() == 1);
-        (void)router.dispatch(key_release(interaction_t::right_key));
-        CHECK(router.dispatch(key_press(interaction_t::left_key)));
+        (void)world.dispatch_input(key_release(interaction_t::right_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::left_key)));
         CHECK(tabs.current_index() == 0);
-        (void)router.dispatch(key_release(interaction_t::left_key));
-        CHECK(router.dispatch(key_press(interaction_t::left_key))); // clamped at the first page
+        (void)world.dispatch_input(key_release(interaction_t::left_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::left_key))); // clamped at the first page
         CHECK(tabs.current_index() == 0);
-        (void)router.dispatch(key_release(interaction_t::left_key));
-        CHECK(router.dispatch(key_press(interaction_t::end_key)));
+        (void)world.dispatch_input(key_release(interaction_t::left_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::end_key)));
         CHECK(tabs.current_index() == 1);
-        (void)router.dispatch(key_release(interaction_t::end_key));
-        CHECK(router.dispatch(key_press(interaction_t::home_key)));
+        (void)world.dispatch_input(key_release(interaction_t::end_key));
+        CHECK(world.dispatch_input(key_press(interaction_t::home_key)));
         CHECK(tabs.current_index() == 0);
-        (void)router.dispatch(key_release(interaction_t::home_key));
+        (void)world.dispatch_input(key_release(interaction_t::home_key));
 
         // A focused control INSIDE the current page wins: the key never reaches the tab widget.
         auto* const page_button = new push_button_t(page_a);
         page_button->set_geometry(rect_t{ 0, 0, 40, 26 });
-        router.set_focus(page_button);
-        CHECK(page_button->has_focus());
+        page_button->set_focused(true);
+        CHECK(page_button->focused());
         const int signals_before_key = current_signals;
-        CHECK(!router.dispatch(key_press(interaction_t::right_key)));
+        CHECK(!world.dispatch_input(key_press(interaction_t::right_key)));
         CHECK(tabs.current_index() == 0);
         CHECK(current_signals == signals_before_key);
-        (void)router.dispatch(key_release(interaction_t::right_key));
+        (void)world.dispatch_input(key_release(interaction_t::right_key));
 
         // set_current_index clamps, and signals only on a real change.
         const int before_set = current_signals;
@@ -519,7 +545,7 @@ int main() {
         tabs.set_geometry(rect_t{ 0, 0, 200, 100 });
 
         painter.clear(color_t::white_color());
-        tabs.render(painter);
+        paint_tree(tabs, painter, region_t{ painter.clip_rect() });
         CHECK(image.pixel(50, 50) == color_t::red_color());          // the current page
         // The probe row is INSIDE the tab band, above the centred caption: derived from the band height
         // (a quarter of it), not a magic 5 that only fits a 24 px band.
@@ -532,7 +558,7 @@ int main() {
 
         tabs.set_current_index(1);
         painter.clear(color_t::white_color());
-        tabs.render(painter);
+        paint_tree(tabs, painter, region_t{ painter.clip_rect() });
         CHECK(image.pixel(50, 50) == color_t::blue_color());          // the other page now
         CHECK(image.pixel(5, tab_y) == selected_tab);                // tab 0 is the unselected one now
         CHECK(image.pixel(30, tab_y) == unselected_tab);

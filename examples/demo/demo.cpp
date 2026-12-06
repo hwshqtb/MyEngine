@@ -15,7 +15,7 @@
 #include <hwshqtb/metaobject/basic_def.h>
 #include <hwshqtb/metaobject/core_application.h>
 #include <hwshqtb/metaobject/dynamic_base_t.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/event_t.h>
 #include <hwshqtb/metaobject/log.h>
 #include <hwshqtb/metaobject/macros.h>
@@ -59,9 +59,9 @@ std::string to_hex(const int& v) {
 }
 
 // ---------------------------------------------------------------------------
-// Person: a property (read / write / notify / reset), a signal and a plain method.
+// person_t: a property (read / write / notify / reset), a signal and a plain method.
 // ---------------------------------------------------------------------------
-struct [[= make_class_info("Author", "hwshqtb")]] Person : object_t {
+struct [[= make_class_info("Author", "hwshqtb")]] person_t : object_t {
     OBJECT
 public:
     // The value property: reader=value(), writer=setValue(), notifier=valueChanged(),
@@ -88,20 +88,20 @@ public:
     [[= make_hidden()]]
     int secret_scratch() { return 7; }
 
-    // M5: enums declared inside the type. Mode gives each value its own bit (a flag enum), while
-    // Color has overlapping values (not a flag enum).
-    enum struct Mode { None = 0, Fast = 1, Safe = 2, Deep = 4 };
-    enum Color { Red = 1, Green = 2, Blue = 3 };
+    // M5: enums declared inside the type. mode_enum gives each value its own bit (a flag enum), while
+    // color_enum has overlapping values (not a flag enum).
+    enum struct mode_enum { None = 0, Fast = 1, Safe = 2, Deep = 4 };
+    enum color_enum { Red = 1, Green = 2, Blue = 3 };
 
     double _value = 0.0;
 };
-META_OBJECT(Person);
+META_OBJECT(person_t);
 
 // ---------------------------------------------------------------------------
-// Employee: inherits Person, used to exercise the inheritance chain (looking up methods / properties
+// employee_t: inherits person_t, used to exercise the inheritance chain (looking up methods / properties
 // along the chain).
 // ---------------------------------------------------------------------------
-struct Employee : Person {
+struct employee_t : person_t {
     OBJECT
 public:
     [[=make_property("salary")]]
@@ -111,19 +111,19 @@ public:
 
     double _salary = 1000.0;
 };
-META_OBJECT(Employee);
+META_OBJECT(employee_t);
 
 // ---------------------------------------------------------------------------
-// Receiver: the target of a connection slot.
+// receiver_t: the target of a connection slot.
 // ---------------------------------------------------------------------------
-struct Receiver : object_t {
+struct receiver_t : object_t {
     OBJECT
 public:
     double last = 0.0;
     int calls = 0;
     void onChanged(double v) { last = v; ++calls; }
 };
-META_OBJECT(Receiver);
+META_OBJECT(receiver_t);
 
 // ---------------------------------------------------------------------------
 // For M7: a custom event type (>= event_type_enum::USER) plus the matching receiver / filter /
@@ -132,8 +132,8 @@ META_OBJECT(Receiver);
 // Register a user event type at run time (QEvent::registerEventType).
 const event_type_enum tick_event_type = event_t::register_event_type();
 
-// Receiver of the custom event: counts how often custom_event is reached.
-struct Probe : object_t {
+// receiver_t of the custom event: counts how often custom_event is reached.
+struct probe_t : object_t {
     OBJECT
 public:
     int custom_seen = 0;
@@ -146,11 +146,11 @@ public:
         object_t::custom_event(e);
     }
 };
-META_OBJECT(Probe);
+META_OBJECT(probe_t);
 
-// Event filter: when intercept is true it consumes the custom event, so Probe::custom_event is no
+// Event filter: when intercept is true it consumes the custom event, so probe_t::custom_event is no
 // longer reached.
-struct EventFilter : object_t {
+struct event_filter_t : object_t {
     OBJECT
 public:
     bool intercept = false;
@@ -163,20 +163,20 @@ public:
         return false;
     }
 };
-META_OBJECT(EventFilter);
+META_OBJECT(event_filter_t);
 
 // Deferred-delete counter: proves that delete_later() really destroyed the object.
 int deletable_destroyed = 0;
 
-struct Deletable : object_t {
+struct deletable_t : object_t {
     OBJECT
 public:
-    ~Deletable() override { ++deletable_destroyed; }
+    ~deletable_t() override { ++deletable_destroyed; }
 };
-META_OBJECT(Deletable);
+META_OBJECT(deletable_t);
 
 // Queued quit slot: requests a quit once inside the event loop (verifies the exec()/quit() cycle).
-struct Quitter : object_t {
+struct quitter_t : object_t {
     OBJECT
 public:
     int calls = 0;
@@ -185,41 +185,41 @@ public:
         core_application::quit();
     }
 };
-META_OBJECT(Quitter);
+META_OBJECT(quitter_t);
 
 // ---------------------------------------------------------------------------
 // M8: a worker thread with its own event loop and its own receiver.
 // ---------------------------------------------------------------------------
-struct Worker : thread_t {
+struct worker_t : thread_t {
     OBJECT
 public:
-    Receiver* receiver = nullptr;
+    receiver_t* receiver = nullptr;
     std::atomic<int> ready{0};
     std::atomic<int> stop{0};
 
     void run() override {
         // Created on THIS thread: its affinity is the worker's, and it must share the root's type
         // registry (set_parent does not change the affinity).
-        receiver = new Receiver;
+        receiver = new receiver_t;
         receiver->set_parent(core_application::instance());
         ready = 1;
         while (stop.load() == 0) {
             // Only the posting queue: the native pump belongs to the main thread.
-            event_dispatcher::instance().send_posted_events();
+            event_dispatcher_t::instance().send_posted_events();
             std::this_thread::yield();
         }
     }
 };
-META_OBJECT(Worker);
+META_OBJECT(worker_t);
 
 /// M9: counts timer ticks.
-struct TickCounter : object_t {
+struct tick_counter_t : object_t {
     OBJECT
 public:
     int ticks = 0;
     void on_timeout() { ++ticks; }
 };
-META_OBJECT(TickCounter);
+META_OBJECT(tick_counter_t);
 
 /// The dynamic type used by the M15 section: object_t + the mixin.
 class demo_dynamic_t : public object_t, public dynamic_base_t {
@@ -274,11 +274,11 @@ int main(int argc, char** argv) {
               << " org=" << core_application::organization_name()
               << " domain=" << core_application::organization_domain() << "\n";
 
-    Person* p = new Person;
+    person_t* p = new person_t;
     p->set_parent(root);          // shares root's registry; root deletes it automatically
-    Employee* e = new Employee;
+    employee_t* e = new employee_t;
     e->set_parent(root);
-    Receiver* recv = new Receiver;
+    receiver_t* recv = new receiver_t;
     recv->set_parent(root);
 
     // =========================================================================
@@ -343,7 +343,7 @@ int main(int argc, char** argv) {
               << " check_args<int,int>=" << add.check_args<int, int>()
               << " check_args<double>=" << add.check_args<double>() << "\n";
 
-    std::cout << "method_count(Person) = " << p->meta_object()->method_count() << "\n";
+    std::cout << "method_count(person_t) = " << p->meta_object()->method_count() << "\n";
 
     // make_hidden(): a marked member is not observed (no func_info is generated) and cannot be found by
     // signature either; add, by contrast, is found.
@@ -405,17 +405,17 @@ int main(int argc, char** argv) {
     // =========================================================================
     std::cout << "\n== M3: inheritance ==\n";
 
-    std::cout << "Employee class_name = " << e->meta_object()->class_name() << "\n";
+    std::cout << "employee_t class_name = " << e->meta_object()->class_name() << "\n";
     std::cout << "super_meta name = "
               << (e->meta_object()->has_super_class() ? e->meta_object()->super_class()->class_name() : std::string_view("null"))
               << "\n";
-    std::cout << "e inherits Person = " << e->inherits("Person")
+    std::cout << "e inherits person_t = " << e->inherits("person_t")
               << "  e inherits object_t = " << e->inherits("object_t") << "\n";
 
     auto inherited_add = e->meta_object()->method("add(int,int) const");   // look up a base-class method along the chain
-    std::cout << "lookup along the chain Person::add = " << (inherited_add.is_valid() ? "found" : "miss") << "\n";
+    std::cout << "lookup along the chain person_t::add = " << (inherited_add.is_valid() ? "found" : "miss") << "\n";
 
-    std::cout << "Employee method_count(with inherited) = " << e->meta_object()->method_count()
+    std::cout << "employee_t method_count(with inherited) = " << e->meta_object()->method_count()
               << "  property_count(with inherited) = " << e->meta_object()->property_count() << "\n";
     std::cout << "lookup along the chain property object_name = "
               << (e->meta_object()->property("object_name").is_valid() ? "found" : "miss") << "\n";
@@ -430,15 +430,15 @@ int main(int argc, char** argv) {
     // M5: enum metadata (meta_enum)
     // =========================================================================
     std::cout << "\n== M5: meta_enum ==\n";
-    std::cout << "Person enum count (with inherited) = " << p->meta_object()->enumeration_count() << "\n";
+    std::cout << "person_t enum count (with inherited) = " << p->meta_object()->enumeration_count() << "\n";
 
-    const meta_enum_t mode = p->meta_object()->enumeration("Mode");
+    const meta_enum_t mode = p->meta_object()->enumeration("mode_enum");
     // Same lookup through the type-based entry point (QMetaEnum::fromType equivalent).
-    const meta_enum_t mode_by_type = meta_enum_t::from_type<Person>("Mode");
-    std::cout << "from_type<Person>(\"Mode\"): valid=" << mode_by_type.is_valid()
+    const meta_enum_t mode_by_type = meta_enum_t::from_type<person_t>("mode_enum");
+    std::cout << "from_type<person_t>(\"mode_enum\"): valid=" << mode_by_type.is_valid()
               << " scope=" << mode_by_type.scope()
               << " is_flag=" << mode_by_type.is_flag() << "\n";
-    std::cout << "Mode: valid=" << mode.is_valid()
+    std::cout << "mode_enum: valid=" << mode.is_valid()
               << " scoped=" << mode.is_scoped()
               << " is_flag=" << mode.is_flag()
               << " key_count=" << mode.key_count() << "\n";
@@ -459,8 +459,8 @@ int main(int argc, char** argv) {
               << "  keys_to_value(\"Safe|Nope\").has_value() = "
               << mode.keys_to_value("Safe|Nope").has_value() << " (expected 0)\n";
 
-    const meta_enum_t color = p->meta_object()->enumeration("Color");
-    std::cout << "Color: valid=" << color.is_valid()
+    const meta_enum_t color = p->meta_object()->enumeration("color_enum");
+    std::cout << "color_enum: valid=" << color.is_valid()
               << " scoped=" << color.is_scoped()
               << " is_flag=" << color.is_flag() << " (expected 1 0 0)\n";
     std::cout << "enumeration(\"Nope\").is_valid() = "
@@ -506,15 +506,15 @@ int main(int argc, char** argv) {
     std::cout << "\n== M7: event ==\n";
 
     // (1) Custom event: post_event defers delivery -> reaches custom_event through notify
-    auto* probe = new Probe;
+    auto* probe = new probe_t;
     probe->set_parent(root);
     core_application::post_event(probe, new event_t(tick_event_type));
     std::cout << "after post_event (not dispatched yet): probe.custom_seen=" << probe->custom_seen;
     core_application::process_events();
     std::cout << "  after process_events=" << probe->custom_seen << "\n";
 
-    // (2) Event filter: once it intercepts and consumes the event, Probe::custom_event is skipped
-    auto* filt = new EventFilter;
+    // (2) Event filter: once it intercepts and consumes the event, probe_t::custom_event is skipped
+    auto* filt = new event_filter_t;
     filt->set_parent(root);
     filt->intercept = true;
     probe->install_event_filter(filt);
@@ -532,7 +532,7 @@ int main(int argc, char** argv) {
 
     // (4) Queued connection: the slot does not run on emission; it runs after process_events, with the
     //     arguments copied into the event by type
-    auto* qrecv = new Receiver;
+    auto* qrecv = new receiver_t;
     qrecv->set_parent(root);
     p->connect("valueChanged(double) const", qrecv, "onChanged(double)",
                connection_type_t{connection_type_flag::QUEUED});
@@ -542,7 +542,7 @@ int main(int argc, char** argv) {
     std::cout << "  after process_events: calls=" << qrecv->calls << " last=" << qrecv->last << "\n";
 
     // (5) delete_later: posts a DeferredDelete, and the next process_events really destroys the object
-    auto* victim = new Deletable;
+    auto* victim = new deletable_t;
     victim->set_parent(root);
     victim->delete_later();
     std::cout << "after delete_later (not dispatched yet): destroyed=" << deletable_destroyed;
@@ -550,7 +550,7 @@ int main(int argc, char** argv) {
     std::cout << "  after process_events: destroyed=" << deletable_destroyed << "\n";
 
     // (6) The exec / quit cycle: queue a slot that calls quit(), then enter the event loop (see return)
-    auto* quitter = new Quitter;
+    auto* quitter = new quitter_t;
     quitter->set_parent(root);
     p->connect("valueChanged(double) const", quitter, "requestQuit(double)",
                connection_type_t{connection_type_flag::QUEUED});
@@ -562,7 +562,7 @@ int main(int argc, char** argv) {
     // =========================================================================
     std::cout << "\n== M8: threads ==\n";
 
-    auto* worker = new Worker;
+    auto* worker = new worker_t;
     worker->set_parent(root);
     std::cout << "main thread() == root->thread(): " << (p->thread() == root->thread()) << "\n";
     worker->start();
@@ -598,7 +598,7 @@ int main(int argc, char** argv) {
     // =========================================================================
     std::cout << "\n== M9: timers ==\n";
 
-    auto* tick_counter = new TickCounter;
+    auto* tick_counter = new tick_counter_t;
     tick_counter->set_parent(root);
     auto* ticker = new timer_t;
     ticker->set_parent(root);
@@ -646,7 +646,7 @@ int main(int argc, char** argv) {
     std::cout << "a declared property does not join the dynamic table: count still "
               << p->dynamic_property_names().size()
               << ", value()=" << p->value() << "\n";
-    std::cout << "class_info_count(Person) = " << p->meta_object()->class_info_count() << "\n";
+    std::cout << "class_info_count(person_t) = " << p->meta_object()->class_info_count() << "\n";
     const auto author_info = p->meta_object()->class_info("Author");
     std::cout << "class_info(\"Author\") = " << author_info.value()
               << "  class_info(\"Missing\") count is index_npos: "
@@ -735,7 +735,7 @@ int main(int argc, char** argv) {
     meta_property_builder_t dyn_value = dyn_builder.add_property("value", "double");
     dyn_value.set_reader(&dyn_read_value);
     dyn_value.set_writer(&dyn_write_value);
-    meta_enum_builder_t dyn_mode_builder = dyn_builder.add_enumerator("Mode");
+    meta_enum_builder_t dyn_mode_builder = dyn_builder.add_enumerator("mode_enum");
     dyn_mode_builder.add_key("None", 0);
     dyn_mode_builder.add_key("Fast", 1);
     dyn_mode_builder.set_is_flag(true);   // { 0, 1 } is pairwise disjoint, which is how the old builder derived it
@@ -756,9 +756,9 @@ int main(int argc, char** argv) {
               << dyn_object.property("value").get<double>() << "\n";
     std::cout << "property meta: name=" << dyn_meta_object->property("value").name()
               << " type=" << dyn_meta_object->property("value").type_name() << "\n";
-    const meta_enum_t dyn_mode = dyn_meta_object->enumeration("Mode");
+    const meta_enum_t dyn_mode = dyn_meta_object->enumeration("mode_enum");
     const auto fast_value = dyn_mode.key_to_value("Fast");
-    std::cout << "enum Mode: count=" << dyn_mode.key_count()
+    std::cout << "enum mode_enum: count=" << dyn_mode.key_count()
               << " Fast=" << (fast_value ? *fast_value : -1) << "\n";
     std::cout << "class_info(Author)=" << dyn_meta_object->class_info("Author").value()
               << "  inherits(object_t)=" << dyn_meta_object->inherits("object_t") << "\n";
@@ -781,7 +781,7 @@ int main(int argc, char** argv) {
     }
 
     // The round above drained the queued quit() call the M7 section armed for exec() - exactly what
-    // the M9 pump did to the first one. Post the Quitter's slot again (not p->setValue, which would
+    // the M9 pump did to the first one. Post the quitter_t's slot again (not p->setValue, which would
     // print the M13 functor line again) so exec() still returns.
     core_application::post_event(quitter, new meta_call_event_t(nullptr, meta_method_t{},
         quitter->meta_object()->method("requestQuit(double)"), { any_t(0.0) }));

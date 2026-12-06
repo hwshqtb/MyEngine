@@ -64,6 +64,6 @@ add_test(NAME gui_font_engine_test COMMAND gui_font_engine_test)
 add_executable(gui_win32_font_engine_test win32_font_engine_test.cpp)
 target_link_libraries(gui_win32_font_engine_test PRIVATE gui)
 target_include_directories(gui_win32_font_engine_test PRIVATE "${PROJECT_SOURCE_DIR}/src/gui")
-target_sources(gui_win32_font_engine_test PRIVATE "${PROJECT_SOURCE_DIR}/src/gui/win32_font_engine.cpp")
+target_sources(gui_win32_font_engine_test PRIVATE "${PROJECT_SOURCE_DIR}/src/gui/win32_font_engine_t.cpp")
 add_test(NAME gui_win32_font_engine_test COMMAND gui_win32_font_engine_test)
 

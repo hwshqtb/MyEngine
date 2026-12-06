@@ -3,7 +3,7 @@
 
 #include "object_t.h"
 #include "event_t.h"
-#include "event_dispatcher.h"
+#include "event_dispatcher_t.h"
 #include "macros.h"
 #include "export.h"
 
@@ -77,14 +77,14 @@ namespace hwshqtb::metaobject {
         /// @brief Install a replacement event dispatcher (QCoreApplication::setEventDispatcher).
         /// @param dispatcher The dispatcher to use on this thread; nullptr restores the default.
         /// @note The dispatcher is not owned. Install it from the thread that will run the loop and
-        ///       before exec() starts. Forwards to event_dispatcher::set_instance().
+        ///       before exec() starts. Forwards to event_dispatcher_t::set_instance().
         /// @note noexcept.
-        static void set_event_dispatcher(event_dispatcher* dispatcher) noexcept;
+        static void set_event_dispatcher(event_dispatcher_t* dispatcher) noexcept;
 
         /// @brief The dispatcher currently in use (QCoreApplication::eventDispatcher).
         /// @return The installed replacement, or the thread's default dispatcher.
         /// @note noexcept.
-        static event_dispatcher* event_dispatcher_instance() noexcept;
+        static event_dispatcher_t* event_dispatcher_instance() noexcept;
 
         /// @brief Enter the event loop (QCoreApplication::exec).
         /// @return The exit code (0 for quit(), rc for exit(rc)).

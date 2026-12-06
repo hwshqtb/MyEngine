@@ -20,72 +20,73 @@
 #include "hwshqtb/ui/im_object_pool_t.h"
 #include "hwshqtb/ui/im_pass_t.h"
 #include "hwshqtb/ui/im_state_store_t.h"
-#include "hwshqtb/ui/item_t.h"
+#include "hwshqtb/ui/item2d_t.h"
 #include "hwshqtb/ui/widget_t.h"
 namespace hwshqtb::gui {
     class painter_t;
 }
 namespace hwshqtb::ui {
+    class world_t;
+
     /// @brief The immediate host: an item of the tree that owns its controls and drives them from a
     ///        user callback during every paint.
     ///
     /// @par Immediate host: an item, not a window
     /// This class is the IMMEDIATE host, and it is an item of the tree (a leaf whose children are its
-    /// internal controls), never a window. Its retained-mode counterpart is ui::widget_window_t — a
+    /// internal controls), never a window. Its retained-mode counterpart is ui::widget_world_t — a
     /// HOST that composes a gui::window_t and owns the widget tree, not a window itself. The two names
     /// say what the objects ARE (item vs tree host); a host is placed by a layout like any other item,
     /// while a window is not placed by anything.
     /// @par The three invariants
-    ///  - I1: interact() only COLLECTS the step; it never touches a control's state.
+    ///  - I1: device_event() / input_event() only COLLECT the step; they never touch a control's state.
     ///  - I2: a control's consumption and its painting happen back to back inside one control()
     ///    call; no other control's consumption can be inserted between them.
     ///  - I3: the geometry used by hit testing is produced in the same pass (control() lays the
     ///    control out before replaying the batch, never a rectangle from a previous frame).
     /// @par One batch, replayed per control
-    /// The host is hit-tested like any other item. Every interaction the router delivers while the
-    /// pointer is over it is appended to the pending batch. paint() runs the frame handler; each
-    /// control() then replays the WHOLE batch in arrival order, each step with its own mouse
-    /// position — never a folded "last position + accumulated edges" snapshot, which would fake a
-    /// click that never happened. A step's wheel ticks and text input are replayed unchanged; the
-    /// neutral settle snapshot carries neither, because both are edges and not levels. After the
-    /// replay the control is painted immediately.
+    /// The host is hit-tested like any other item. Every event the world delivers while the pointer
+    /// is over it (a device_event_t for pointer steps, an input_event_t for key/text/wheel steps) is
+    /// appended to the pending batch. paint_event() runs the frame handler; each control() then replays the
+    /// WHOLE batch in arrival order, each step with its own pointer position — never a folded "last
+    /// position + accumulated edges" snapshot, which would fake a click that never happened. A step's
+    /// wheel ticks and text input are replayed unchanged; the neutral settle snapshot carries neither,
+    /// because both are edges and not levels. After the replay the control is painted immediately.
     /// @par Frame settle and phase merging
-    /// On a pass that carries NO collected interaction, a control receives one neutral snapshot (no
-    /// edges, the current pointer position): it lets the control clear its per-frame result
-    /// (push_button_t::clicked) exactly like the retained path's once-per-frame interact(). A pass
-    /// that DOES carry a batch replays only the batch, so the control sees the same two virtual calls
-    /// (and the same arguments) the router would deliver. The settle's return value is ignored.
-    /// The snapshot behind that neutral step exists because of the dispatcher's PHASE, not because of
-    /// the immediate model: event_phase_t merges events (merge is on by default) and a phase delivers
-    /// accumulated STATE, so the intermediate steps a control should have seen may have been folded
-    /// away before the host received them. The host therefore remembers the last pointer level and
-    /// synthesises the step a control expects, filling the gaps the merge created. That is the reason
-    /// settle_input() and the im_pass_t pointer snapshot exist; an input path without merging would
-    /// not need them.
+    /// On a pass that carries NO collected step, a control receives one neutral pointer snapshot (no
+    /// edges, the current pointer position): it lets the control clear its own frame value
+    /// (push_button_t::clicked). A pass that DOES carry a batch replays only the batch, so the control
+    /// sees the same two virtual calls (and the same arguments) the world would deliver. The settle's
+    /// return value is ignored.
+    /// The neutral step is reconstructed from the remembered pointer level, because event_phase_t
+    /// merges events (merge is on by default) and a phase delivers accumulated STATE: intermediate
+    /// steps a control should have seen may have been folded away before the host received them.
     /// The replay model assumes event_phase_t::paint_last is true (its default): every non-paint event
-    /// of a phase is dispatched before the paint, so the batch collected by interact() is the input of
+    /// of a phase is dispatched before the paint, so the batch collected by the event hooks is the input of
     /// the pass that paints it. With paint_last disabled the input is not lost; it reaches the next
     /// pass instead (one frame late).
     /// @par Leaf and focus
     /// The host is a leaf item: it is never a widget, it is not a Tab site by default and its controls
-    /// are not children of any widget (parent_widget() answers nullptr for them). Focus of the router
-    /// is the first level; the host keeps its own second-level focus for key delivery. Its chain is
-    /// the previous pass's visit order filtered by widget_t::is_focusable() (the same rule as the
-    /// retained chain, so a control must opt in with set_focus_policy()). Tab is eaten here and moves
-    /// the focus WITHOUT wrapping: at the end of the chain the host refuses the key (interact()
-    /// returns false), which is how the router regains control. The host also installs its own focus
-    /// sink, so an internal control's set_focus() stops here instead of reaching the router root.
-    /// The second level is NOT a second store: inner_focus() and captured_control() read the
-    /// controls' own item state (has_focus() / captures_pointer()) through the registered controls,
-    /// and the host keeps no copy of either pointer. sync_inner_focus() clears every registered
-    /// control except its target and then raises the target, so the focus_in/focus_out events still
-    /// fire exactly once per real change. Likewise capture lives on the control; the host only
-    /// enforces the single-owner rule through its pointer sink.
-    /// A press on an internal control with CLICK_FOCUS/STRONG_FOCUS moves the inner focus through
-    /// sync_inner_focus() BEFORE that control's own interact(), so the control sees has_focus() in
-    /// the same pass. A press on a control without those policies, or on blank host space, leaves
-    /// the inner focus untouched. The host is an ITEM too: the router applies the same click rule to
-    /// it, so a click-focusable host gains the outer focus and the two levels stay in step.
+    /// are not children of any widget (parent_widget() answers nullptr for them). The ui::world_t at
+    /// the top of the chain is the ONE focus authority; the host only keeps the second level the
+    /// immediate model needs for key delivery. Its chain is the previous pass's visit order filtered by
+    /// widget_t::is_focusable() (the same rule as the retained chain, so a control must opt in with
+    /// set_focus_policy()). Tab is eaten here and moves the focus WITHOUT wrapping: at the end of the
+    /// chain the host refuses the key (input_event() returns false), which is how the world regains
+    /// control.
+    /// The host is not a focus authority: it stores no request handler and answers no focus request.
+    /// It REMEMBERS which control holds the inner focus (a pool id, observed from the controls' own
+    /// focused() flags) so that a control collected between passes is re-focused after the pool
+    /// rebuilds it; when a world is above the host, the re-application is the public
+    /// item_t::set_focused() request, so the world stays the only authority.
+    /// Pointer ownership has no item state at all: the host is the inner session's authority, so it
+    /// owns the one delivery cursor (_active) the replay needs — a press it consumed points the cursor
+    /// at that control, the release gives it back. The control itself stores no capture flag and
+    /// derives its pressed appearance from the step it consumed.
+    /// A press on an internal control with CLICK_FOCUS/STRONG_FOCUS moves the inner focus BEFORE that
+    /// control's own device_event(), so the control sees focused() in the same pass. A press on a
+    /// control without those policies, or on blank host space, leaves the inner focus untouched. The
+    /// host is an ITEM too: the world applies the same click rule to it, so a click-focusable host
+    /// gains the outer focus and the two levels stay in step.
     /// @par Coordinates and groups
     /// geometry() is the host's rectangle in its parent item, written only by the parent's layout.
     /// Controls are stacked by alloc_row() in host-local coordinates. begin_group() saves the
@@ -95,8 +96,8 @@ namespace hwshqtb::ui {
     /// can be mapped into it. The cursor/prefix logic itself is group_stack_t — the procedural dual
     /// of layout_t.
     /// @par Damage
-    /// A pass damages nothing by itself. The only damage sources are a collected interaction
-    /// (interact()), an explicit request_frame() and a control's own setter change: a control whose
+    /// A pass damages nothing by itself. The only damage sources are a collected step
+    /// (device_event() / input_event()), an explicit request_frame() and a control's own setter change: a control whose
     /// row did not change keeps its geometry, so an idle host reports no damage and schedules no
     /// frame.
     /// @par Lifetime
@@ -112,8 +113,9 @@ namespace hwshqtb::ui {
     /// driven, written back and deleted at its end. The visible result must equal the pooled path,
     /// because the state was never in the object. The switch covers reflected property state and the
     /// pixels a pass produces; object-lifetime session state that is not a property (inner focus,
-    /// pointer capture) cannot outlive a discard and is the same only while a pass is running.
-    class HWSHQTB_UI_EXPORT im_host_t final : public item_t {
+    /// the pointer delivery cursor) cannot outlive a discard and is the same only while a pass is
+    /// running.
+    class HWSHQTB_UI_EXPORT im_host_t final : public item2d_t {
         OBJECT
     public:
         /// @brief Construct an empty host with no frame handler.
@@ -127,7 +129,7 @@ namespace hwshqtb::ui {
         /// @name Frame
         /// @{
         /// @brief Install the callback that enumerates the controls for one pass.
-        /// @param handler The callback, invoked from paint() with this host; an empty function
+        /// @param handler The callback, invoked from paint_event() with this host; an empty function
         ///        removes the handler (the pass then paints nothing and visits no control).
         /// @note The handler must only call control()/widget()/alloc_row()/begin_group()/end_group();
         ///       the painter is only valid inside it.
@@ -138,21 +140,22 @@ namespace hwshqtb::ui {
         /// @note A no-op when no widget ancestor exists (the host is not inside a widget tree).
         /// @note Only the host's rectangle is damaged, never the widget's whole client area.
         void request_frame();
-        /// @brief The number of passes started so far (0 before the first paint()).
+        /// @brief The number of passes started so far (0 before the first paint_event()).
         /// @note noexcept. This is the clock collect() and the object pool use.
         std::uint64_t pass() const noexcept;
         /// @}
         /// @name Controls
         /// @brief Take the control of @p type_name named @p object_name (from the pool or a fresh
         ///        construction), restore its state, place it, replay the pending batch into it,
-        ///        paint it and return its User property value.
+        ///        paint it and return its USER property's current value.
         /// @param type_name The registered class name (object_t::register_type / META_REGISTER_TYPE).
         /// @param object_name The object id; it becomes the control's object name (the group prefix
         ///        is added in front of it). An empty name is rejected: one Warning, nothing taken.
         /// @return Three distinct answers, and the two failures are not the same thing:
-        ///         - the class declares a User property: that property's value for this pass (a
-        ///           defined any_t);
-        ///         - the control exists and was driven, but its class declares NO User property: a
+        ///         - the class declares a USER property: that property's current value (a defined
+        ///           any_t) — the control's state when the property is writable, its command result
+        ///           when it is read-only;
+        ///         - the control exists and was driven, but its class declares NO USER property: a
         ///           VALID, declared-only void any_t — is_valid() is true and is_initialized() is
         ///           false. "Driven; there is nothing to report" is a SUCCESS, so a caller reads it as
         ///           `value.get<bool>()` only after is_initialized();
@@ -208,13 +211,15 @@ namespace hwshqtb::ui {
         bool reuse_enabled() const noexcept;
         /// @name Inner session
         /// @brief The control that holds the host's second-level keyboard focus, or nullptr.
-        /// @return The registered control whose has_focus() is true; the widget's own item state is
-        ///         the truth, this is a pure query with no stored copy.
-        /// @note At most one control can hold it (sync_inner_focus() clears every other one).
+        /// @return The registered control whose focused() is true; the widget's own presentation
+        ///         state is the answer, this is a pure query with no stored copy.
+        /// @note At most one control can hold it: the host moves the inner focus by a focused_event_t
+        ///       pair, so a stray second holder cannot survive.
         widget_t* inner_focus() const noexcept;
-        /// @brief The control that owns the pointer capture inside the host, or nullptr.
-        /// @return The registered control whose captures_pointer() is true; the item state is the
-        ///         truth, this is a pure query with no stored copy.
+        /// @brief The control that owns the inner pointer delivery cursor, or nullptr.
+        /// @return The control whose consumed press is still held; the cursor is the HOST's, not a
+        ///         control's, because the item layer keeps no capture state. Cleared by the release.
+        /// @note At most one control can hold it.
         widget_t* captured_control() const noexcept;
         /// @name Cursor and groups
         /// @brief The current layer's stacking cursor.
@@ -240,74 +245,73 @@ namespace hwshqtb::ui {
         /// @note A no-op when no group is open (the host's own layer cannot be popped).
         void end_group();
         /// @name Item interface
-        /// @brief Run one pass: eat Tab, start the cursor, call the frame handler, then finish the
-        ///        batch and collect (see the class note).
-        /// @param painter The painter of the current frame, already translated to the parent's
-        ///        origin.
-        /// @note The controls are painted by their control() calls, inside the frame handler; this
-        ///       function itself paints no control. An invisible host skips the whole pass and its
-        ///       pending batch is dropped.
-        /// @note The inherited one-argument paint(painter) stays visible through this using
-        ///       declaration (see widget_t's note): C++ name lookup would otherwise hide it behind the
-        ///       override below.
-        /// @param event The pass; event->painter() is the frame's painter and event->damage() the area to
-        ///        paint, in the painter's current (parent) coordinates — it reaches this host's own
-        ///        coordinates here.
-        /// @note The inherited one-argument form stays reachable through this using declaration: the
-        ///       override below would otherwise hide it (C++ name lookup stops at the first class that
-        ///       declares that name).
-        using item_t::render;
-        void render(::hwshqtb::gui::painter_t& painter, const ::hwshqtb::gui::region_t& damage) override;
-        /// @brief The hit item at @p local: the host itself when the point is inside rect().
-        /// @param local The point in this host's coordinates.
-        /// @return this, or nullptr when the point is outside the host or the host is not
+        /// @brief The hit item at @p ray: the host itself when the ray's pixel origin is inside
+        ///        rect().
+        /// @param ray The picking ray, in this host's coordinates.
+        /// @return this, or nullptr when the ray misses the host or the host is not
         ///         visible/enabled.
         /// @note A host is a leaf: it never descends into its controls (they are not items of the
         ///       parent's tree and are replayed by the frame handler).
-        item_t* hit(::hwshqtb::gui::point_t local) const override;
-        /// @brief Collect one interaction for this pass (I1: the controls are not touched here).
-        /// @param in The interaction snapshot; in.mouse is already in this host's local coordinates.
-        /// @return For a MOUSE step: true while the host is visible and enabled (the host claims every
-        ///         pointer step delivered to it). For a KEY step: true only when the host will handle
-        ///         the key — Tab when the non-wrapping focusable chain has a target in that direction,
-        ///         any other key while an internal focus exists. Otherwise false and the step is NOT
-        ///         collected, which hands it back to the router (its Tab fallback).
+        im_host_t* hit(const ::hwshqtb::gui::ray_t& ray) const override;
+        /// @brief Handle one device-plane pointer step for this pass (I1: the controls are not touched
+        ///        here).
+        /// @param event The step; event->pointer().position is in this host's local coordinates.
+        /// @note The accept bit answers true while the host is visible and enabled (the host claims
+        ///       every pointer step the world delivers to it).
         /// @note A collected step calls request_frame(), so the pass that replays it is painted even
         ///       when nothing else was damaged.
-        bool interact(const ::hwshqtb::gui::interaction_t& in) override;
-        /// @brief Event entry point: the immediate host applies every ui event in the pass that
-        ///        raised it, without a queued or forwarded step.
-        /// @param event The event; nullptr falls through to item_t::event().
-        /// @return true when a ui event was applied; otherwise the base's answer.
-        /// @note The retained path MAY defer: the router only records state and the tree paints on
-        ///       whatever frame the host schedules. The immediate path may NOT: its batch is replayed
-        ///       inside the very paint() pass that carries it, so a reaction that only became visible
-        ///       on a later pass would contradict the frame the pass already drew. That is the whole
-        ///       difference between the two hosts.
-        /// @note The interception keeps the inner controls in step in the same call: a lost focus
-        ///       clears the inner focus here, and a hide/disable drops the collected batch here,
-        ///       before this call returns.
-        bool event(::hwshqtb::metaobject::event_t* event) override;
+        void device_event(::hwshqtb::gui::device_event_t* event) override;
+        /// @brief Handle one plane-less input step for this pass (I1: the controls are not touched
+        ///        here).
+        /// @param event The step; event->input() carries key/text/wheel/modifiers.
+        /// @note The accept bit answers: for a KEY step, true only when the host will handle the key
+        ///       — Tab when the non-wrapping focusable chain has a target in that direction, any other
+        ///       key while an internal focus exists. When it stays false the step is NOT collected,
+        ///       which hands it back to the world (its Tab fallback). A text or wheel step is always
+        ///       collected while the host is visible and enabled.
+        /// @note A collected step calls request_frame(), so the pass that replays it is painted even
+        ///       when nothing else was damaged.
+        void input_event(::hwshqtb::gui::input_event_t* event) override;
     protected:
-        /// @brief The host lost the ITEM-level focus: clear the inner focus one level down.
-        /// @param event The focus event; event.has_focus() is false here, otherwise nothing happens.
-        /// @note Without this the last focused control would keep painting its focus ring after the
-        ///       router moved the outer focus away (the two levels must mirror each other).
+        /// @brief Run one pass: eat Tab, start the cursor, call the frame handler, then finish the
+        ///        batch and collect (see the class note).
+        /// @param event The pass; event->painter() is the frame's painter, already translated to this
+        ///        host's origin and clipped to rect(), and event->damage() is the area to paint in this
+        ///        host's own coordinates — the parent's dispatch (paint_tree() or send_paint()) did
+        ///        that before sending the event.
+        /// @note The controls are painted by their control() calls, inside the frame handler; this
+        ///       function itself paints no control. An invisible host skips the whole pass and its
+        ///       pending batch is dropped.
         /// @note Hidden from the meta-info like the base hook.
         [[= ::hwshqtb::metaobject::make_hidden()]]
-        void focus_change_event(focus_change_event_t* event) override;
+        void paint_event(paint_event_t* event) override;
+        /// @brief The host lost the outer (session) focus: clear the inner focus one level down.
+        /// @param event The focus event; event.has_focus() is false here, otherwise nothing happens.
+        /// @note Without this the last focused control would keep painting its focus ring after the
+        ///       world moved the outer focus away (the two levels must mirror each other). A world
+        ///       focus that moved INTO one of this host's own controls is not a loss of the inner
+        ///       level, so the controls are left alone in that case.
+        /// @note The reaction is applied in the SAME call that dispatches the event: the immediate
+        ///       path may not defer a state change to a later pass, because its batch is replayed
+        ///       inside the very paint pass that carries it.
+        /// @note Hidden from the meta-info like the base hook.
+        [[= ::hwshqtb::metaobject::make_hidden()]]
+        void focused_event(focused_event_t* event) override;
         /// @brief The host rectangle changed: keep the top layer's row width in step.
         /// @param event The geometry event; the new rectangle is already stored on the item.
         /// @note The width is the layer's wrap width for alloc_row(), so a resized host wraps its
         ///       rows at the new width.
-        void geometry_change_event(geometry_change_event_t* event) override;
+        void geometry_event(geometry_event_t* event) override;
         /// @brief The host was hidden: drop the batch collected for a pass that will not paint.
         /// @param event The visibility event; the flag and the signal are item_t's.
-        void visible_change_event(visible_change_event_t* event) override;
+        /// @note The batch is dropped in the SAME call that dispatches the event: no later pass may
+        ///       replay a step collected for a pass that will not paint.
+        void visible_event(visible_event_t* event) override;
         /// @brief The host was disabled: drop the batch collected before it.
         /// @param event The enabled event; the flag and the signal are item_t's.
+        /// @note The batch is dropped in the SAME call, for the same reason as visible_event().
         /// @note A disabled host is not hit (its last state stays painted until it is shown again).
-        void enabled_change_event(enabled_change_event_t* event) override;
+        void enabled_event(enabled_event_t* event) override;
     private:
         /// @brief One control the host's layout knows about, keyed by its object id.
         struct layout_entry_t {
@@ -316,13 +320,38 @@ namespace hwshqtb::ui {
             /// @brief The host-local origin of the group the control was last laid out in.
             ::hwshqtb::gui::point_t group_origin{};
         };
-        /// @brief Switch the host's second-level focus to @p next (nullptr clears it) and mirror it
-        ///        into the two controls' ITEM-level has_focus().
+        /// @brief Switch the host's second-level focus to @p next (nullptr clears it) and report it
+        ///        to the controls as a focused_event_t.
         /// @param next The control that should hold the inner focus, or nullptr.
-        /// @note Clears every registered control except @p next (setting their has_focus() false) and
-        ///       then raises @p next, so a real change produces exactly one focus_out/focus_in pair.
-        ///       The ONE place a control's focus flag is changed by the host (I1 never does).
+        /// @note Dispatches focused_event(false) to every registered control except @p next and then
+        ///       focused_event(true) to @p next, so a real change produces exactly one focus_out /
+        ///       focus_in pair and the control's handler writes its own visual state.
+        ///       This is the host's second-level move for key delivery; the world remains the outer
+        ///       authority (a world focus request for a control still goes through the world).
         void sync_inner_focus(widget_t* next);
+        /// @brief Record which control holds the inner focus from the controls' own flags.
+        /// @note Called at the end of every pass. The id is kept when the remembered control is gone
+        ///       (a pool rebuild may bring it back) and cleared when a live control no longer holds
+        ///       the focus.
+        void observe_inner_focus();
+        /// @brief Re-apply the remembered inner focus to a rebuilt control.
+        /// @note A control collected between passes loses its focused() flag; when the pool rebuilds
+        ///       it under the same id, the remember member restores the focus.
+        /// @note With a world above the host the world is the only focus authority, so the rebuilt
+        ///       control receives the focus only when no newer focus decision exists: the world has no
+        ///       focus at all, and the request goes through item_t::set_focused(). While the world
+        ///       focus is this host itself the outer level is already in place, so the host restores
+        ///       its own second level through the focused_event_t. A world focus on any other item is
+        ///       newer than the remembered one: the rebuilt control stays unfocused, never two.
+        /// @note A host without a world has no authority to ask: it restores the presentation copy
+        ///       through the same focused_event_t.
+        void reapply_inner_focus();
+        /// @brief The world this host belongs to (item_t::world()), or nullptr.
+        /// @note Used for the re-application and to tell a lost outer focus from a focus that moved
+        ///       into one of this host's controls.
+        world_t* nearest_world() const;
+        /// @brief Whether @p item is one of this host's registered controls.
+        bool is_control_item(const item_t* item) const noexcept;
         /// @brief Whether @p control is registered in this host's object pool or its per-pass set.
         /// @param control The control to look for.
         /// @note The registered set is the host's control set; a widget merely parented to the host
@@ -336,53 +365,59 @@ namespace hwshqtb::ui {
         ///       it only with an explicit focus policy. Pure query: no state is changed (I1).
         std::vector<widget_t*> focus_chain() const;
         /// @brief Where Tab/Shift+Tab would move the focus inside @p chain, or nullptr at its end.
-        /// @note NO wrapping: when the chain ends the host refuses the key and the router acts, so the
+        /// @note NO wrapping: when the chain ends the host refuses the key and the world acts, so the
         ///       hand-off happens by "not accepting", never by jumping back to the other end here.
         widget_t* tab_target(bool backwards, const std::vector<widget_t*>& chain) const;
         /// @brief Whether the host would HANDLE @p in as a keyboard step (I1: a pure query).
         /// @note Only keys the host can act on are collected: Tab when the non-wrapping chain has a
         ///       target in that direction, any other key while an internal focus exists. Everything
-        ///       else returns false, leaving the key to the router.
-        bool accepts_key(const ::hwshqtb::gui::interaction_t& in) const;
+        ///       else returns false, leaving the key to the world.
+        bool accepts_key(const ::hwshqtb::gui::input_t& in) const;
         /// @brief Eat the Tab steps from the batch and move the second-level focus (no wrapping).
-        /// @note Only keys the host accepted in interact() reach the batch, so an accepted Tab always
-        ///       has a target; the guard keeps the move well defined anyway.
+        /// @note Only keys the host accepted in input_event() reach the batch, so an accepted Tab
+        ///       always has a target; the guard keeps the move well defined anyway.
         void handle_tab();
-        /// @brief Make @p control the pointer owner inside the host, or give the pointer back.
-        /// @param next The control that consumed the press, or nullptr on the release.
-        /// @note Writes the controls' own captures_pointer() through capture_pointer() /
-        ///       release_pointer(): the item state is the truth, and captured_control() reads it back.
-        ///       The host's pointer sink enforces that only one registered control owns it.
-        void set_captured(widget_t* next);
         /// @brief The neutral frame snapshot: no edges, the current pointer, the current level.
         /// @param control The control the step is for.
         /// @param group_origin The host-local origin of the group the control sits in.
-        /// @note It lets a control clear its per-frame result on a pass without events (G2) and keeps
-        ///       hover feedback current; its return value is ignored.
-        /// @note It synthesises the step the control would have seen from the last delivered pointer
-        ///       LEVEL. The reason is the dispatcher phase's merge, which folds intermediate input
-        ///       steps into one and delivers state: without the merge the control would already have
-        ///       been driven by each step and no reconstruction would be needed.
-        ::hwshqtb::gui::interaction_t settle_input(const widget_t& control,
-                                                   ::hwshqtb::gui::point_t group_origin) const;
-        /// @brief Translate one pending step into @p control's local coordinates.
+        /// @note It lets a control clear its frame value on a pass without events (push_button_t's
+        ///       clicked) and keeps hover feedback current; its return value is ignored.
+        /// @note It synthesises the pointer step the control would have seen from the last delivered
+        ///       pointer LEVEL. The reason is the dispatcher phase's merge, which folds intermediate
+        ///       input steps into one and delivers state: without the merge the control would already
+        ///       have been driven by each step and no reconstruction would be needed.
+        ::hwshqtb::gui::pointer_t settle_pointer(const widget_t& control,
+                                                 ::hwshqtb::gui::point_t group_origin) const;
+        /// @brief Translate one collected pointer step into @p control's local coordinates.
+        /// @param control The control the step is about.
+        /// @param group_origin The host-local origin of the group the control sits in.
         /// @param step The collected step; its claim is read and updated here.
+        /// @return The pointer payload for @p control; position is local, and the edges are filtered by
+        ///         the host's own delivery cursor.
         /// @note The claim travels in the step, not in a parallel array, so erasing a step (a Tab the
         ///       host ate) can never misalign the claims of the remaining steps.
-        ::hwshqtb::gui::interaction_t make_input(const widget_t& control,
-                                                 ::hwshqtb::gui::point_t group_origin,
-                                                 im_pass_t::step_t& step);
-        /// @brief Mirror the host-computed hover/press of one step into @p control's ITEM state.
+        ::hwshqtb::gui::pointer_t make_pointer(const widget_t& control,
+                                               ::hwshqtb::gui::point_t group_origin,
+                                               im_pass_t::step_t& step);
+        /// @brief The plane-less payload a control receives for one collected input step.
         /// @param control The control the step is about.
-        /// @param in The snapshot the host computed for that control.
-        /// @param consumed Whether the control consumed that snapshot.
-        /// @note The item state is what a second output paints from, so the host's inner state is
-        ///       written through the item API instead of staying private. A press belongs to the
-        ///       control that CONSUMED it (a control that ignores the press must not report
-        ///       is_pressed() afterwards); hover is refused by the item itself when the control is
-        ///       disabled or not visible.
-        void mirror_pointer_state(widget_t& control, const ::hwshqtb::gui::interaction_t& in,
-                                  bool consumed);
+        /// @param group_origin The host-local origin of the group the control sits in.
+        /// @param step The collected step; its claim is read and updated here.
+        /// @return The payload for @p control; a key/text step goes to the inner focus only, a wheel
+        ///         step to the control under the pointer (the first claim wins).
+        ::hwshqtb::gui::input_t make_input(const widget_t& control,
+                                          ::hwshqtb::gui::point_t group_origin,
+                                          im_pass_t::step_t& step);
+        /// @brief Mirror the host-computed hover of one step into @p control as a hovered_event_t.
+        /// @param control The control the step is about.
+        /// @param inside Whether the pointer is inside @p control for this step (the host derives it
+        ///        from the payload; hover itself is a widget state, not a payload field).
+        /// @note The widget state is what a second output paints from, so the host's inner hover is
+        ///       reported through the event the widget layer owns; hover is refused by the widget
+        ///       itself when the control is disabled or not visible. Press is NOT mirrored: the
+        ///       control derives its down appearance from the step it consumed, and pointer ownership
+        ///       lives in the host's own _active cursor.
+        void mirror_pointer_state(widget_t& control, bool inside);
         /// @brief The rectangle a control gets from widget() before its first control().
         ::hwshqtb::gui::rect_t degenerate_geometry(const widget_t& control) const;
         /// @brief Take or create the widget for (@p type_name, @p object_name).
@@ -405,6 +440,10 @@ namespace hwshqtb::ui {
         }
         /// @brief Whether a live control is registered under @p id (pooled or per-pass).
         bool live_control(std::string_view id) const;
+        /// @brief Persist the state of every live control into the store.
+        /// @note One snapshot per control, taken while the objects are still alive: a write made
+        ///       outside a pass would otherwise be lost together with the object it was made on.
+        void snapshot_controls();
         /// @brief Write the state of every control acquired in the open pass back into the store.
         /// @note One write per control per pass, after the handler returns: this also captures a
         ///       widget()-only configuration and a write made after the last control() call.
@@ -432,11 +471,28 @@ namespace hwshqtb::ui {
         std::unordered_map<std::string, layout_entry_t> _layout;
         /// @brief The batch, pointer snapshot, group stack and write-back log of the current pass.
         im_pass_t _pass;
+        /// @brief The host's pointer delivery cursor: the control whose consumed press is still held.
+        /// @note This is the HOST's own session state, not a mirror of any item flag — the item layer
+        ///       keeps no press or capture state. A consumed press points it at that control and the
+        ///       release clears it; the guarded pointer turns null when the control is deleted.
+        ::hwshqtb::metaobject::object_pointer_t<widget_t> _active;
+        /// @brief The pool id of the control that held the inner focus, observed from the controls'
+        ///        focused() flags.
+        /// @note Empty when no control holds it. Kept across a collect() that deletes the control, so
+        ///       a pool rebuild under the same id restores the focus; cleared once a live control no
+        ///       longer holds it.
+        std::string _inner_focus_id;
+        /// @brief The control object that held the inner focus when it was last observed, guarded
+        ///        against deletion.
+        /// @note Tells a REBUILD (the guarded pointer is null and a new object carries the id) from a
+        ///       focus that simply moved away (the object is alive but no longer focused). Only the
+        ///       rebuild re-applies the focus.
+        ::hwshqtb::metaobject::object_pointer_t<widget_t> _inner_focus;
         /// @brief Whether controls are reused across passes.
         bool _reuse = true;
-        /// @brief Whether paint() collects at the end of every pass.
+        /// @brief Whether paint_event() collects at the end of every pass.
         bool _collect_enabled = true;
-        /// @brief The idle limit paint()'s collect() uses.
+        /// @brief The idle limit paint_event()'s collect() uses.
         std::uint32_t _collect_max = 600;
     };
 }

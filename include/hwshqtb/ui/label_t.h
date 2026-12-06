@@ -21,8 +21,8 @@ namespace hwshqtb::gui {
 
 namespace hwshqtb::ui {
     /// @brief Where a label's TEXT sits horizontally inside the label's own rectangle.
-    /// @note This is not the item_t layout alignment: it arranges glyphs inside the label, while
-    ///       item_t::alignment() places the label itself inside a layout cell. The two axes and the two
+    /// @note This is not the layout alignment: it arranges glyphs inside the label, while
+    ///       item2d_t::alignment() places the label itself inside a layout cell. The two axes and the two
     ///       decisions are independent, which is why the accessors are spelled differently
     ///       (text_alignment() / set_text_alignment() vs alignment() / set_alignment()).
     enum struct text_alignment_enum : std::uint8_t {
@@ -38,8 +38,10 @@ namespace hwshqtb::ui {
     ///
     /// @par Not interactive
     /// A label is a passive widget: it is not focusable (its focus policy stays no_focus), it
-    /// consumes no interaction (it has no interact() override, so the item default returns false)
-    /// and it declares no User property — there is no per-frame result to report.
+    /// consumes no interaction (it overrides neither device_event() nor input_event(), so the item
+    /// defaults consume nothing)
+    /// and it declares no USER property — there is no value for the immediate host's control() to
+    /// report.
     ///
     /// @par Text
     /// set_text() replaces the text and emits text_changed() when the value really changes; text() is
@@ -53,9 +55,9 @@ namespace hwshqtb::ui {
     ///
     /// @par Text alignment versus layout alignment
     /// Two different questions that must not be confused: text_alignment() / set_text_alignment()
-    /// place the text INSIDE this label, while the inherited item_t::alignment() /
-    /// set_alignment(alignment_t) place the whole label inside its layout cell. Both are reachable
-    /// because the two accessors no longer share a name.
+    /// place the text INSIDE this label, while the inherited item2d_t::alignment() /
+    /// set_alignment(alignment_t) place the whole label inside its layout cell. Both are reachable:
+    /// the two accessors have different names (text_alignment() and alignment()).
     ///
     /// @par Painting
     /// paint_event() draws the text through default_style() (the TEXT element), so the label names no
@@ -125,18 +127,18 @@ namespace hwshqtb::ui {
         void set_scaled_contents(bool scaled);
 
         /// @brief The horizontal placement of the text inside the label (left by default).
-        /// @note Not the layout alignment; that one is the inherited item_t::alignment().
+        /// @note Not the layout alignment; that one is the inherited item2d_t::alignment().
         text_alignment_enum text_alignment() const;
 
         /// @brief Set the horizontal placement of the TEXT inside the label's own rectangle.
         /// @param alignment The new text alignment; requests a repaint when it really changes.
-        /// @note This is not the layout alignment: the inherited item_t::set_alignment(alignment_t)
+        /// @note This is not the layout alignment: the inherited item2d_t::set_alignment(alignment_t)
         ///       decides where the label sits inside its layout cell.
         void set_text_alignment(text_alignment_enum alignment);
 
         /// @brief The natural size: the text extent plus the style's padding on every side.
         /// @return {text width + 2 * TEXT_PADDING, text height + 2 * TEXT_VERTICAL_PADDING}.
-        /// @note This is the label's OPINION. A layout asks item_t::effective_size_hint(), which
+        /// @note This is the label's OPINION. A layout asks item2d_t::effective_size_hint(), which
         ///       applies any fixed constraint and clamps to the minimum.
         ::hwshqtb::gui::extent_t size_hint() const override;
 
@@ -159,7 +161,7 @@ namespace hwshqtb::ui {
         /// @brief The text.
         std::string _text;
         /// @brief The horizontal placement of the text inside the rectangle.
-        /// @note Distinct from the inherited item_t::_alignment, which places the label in a cell.
+        /// @note Distinct from the inherited item2d_t::_alignment, which places the label in a cell.
         text_alignment_enum _text_alignment = text_alignment_enum::LEFT;
         /// @brief The displayed image; empty when the label shows text.
         std::optional<::hwshqtb::gui::image_t> _image;

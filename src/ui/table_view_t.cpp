@@ -10,31 +10,13 @@
 #include <string>
 #include <string_view>
 
+#include "detail/item_model_text.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/metaobject/register_object.h"
 #include "hwshqtb/ui/style_t.h"
 
 namespace hwshqtb::ui {
     namespace {
-        /// @brief The text a model answered for a role: the view itself when the any_t holds one, or a
-        ///        copy in @p owned when it holds a std::string.
-        /// @param value The value the model answered.
-        /// @param owned Storage for a std::string payload; the caller keeps it alive while drawing.
-        /// @return The text to draw; empty when the value holds no string at all.
-        std::string_view text_of(const ::hwshqtb::metaobject::any_t& value, std::string& owned) {
-            if (!value.is_initialized()) {
-                return {};
-            }
-            if (value.is<std::string_view>()) {
-                return value.get<std::string_view>();
-            }
-            if (value.is<std::string>()) {
-                owned = value.get<std::string>();
-                return owned;
-            }
-            return {};
-        }
-
         /// @brief The header strip's height: the style's TABLE_HEADER_HEIGHT, never negative.
         int header_height() {
             return std::max(0,
@@ -44,7 +26,7 @@ namespace hwshqtb::ui {
 
     /// @brief The private header item: paints the column titles in its own coordinates.
     /// @note It is a child item of the view, so it is painted after the content and above it, and the
-    ///       router can hit it. Its height is the strip the destination reserves; hiding it stops the
+    ///       world can hit it. Its height is the strip the destination reserves; hiding it stops the
     ///       titles from being drawn without moving the content.
     class table_view_t::header_item_t final: public widget_t {
     public:
@@ -200,25 +182,24 @@ namespace hwshqtb::ui {
         return hint;
     }
 
-    bool table_view_t::interact(const ::hwshqtb::gui::interaction_t& in) {
-        if (!is_enabled()) {
-            return abstract_item_view_t::interact(in);
+    void table_view_t::device_event(::hwshqtb::gui::device_event_t* event) {
+        const ::hwshqtb::gui::pointer_t& pointer = event->pointer();
+        if (!enabled() || !pointer.pressed) {
+            abstract_item_view_t::device_event(event);
+            return;
         }
-        const bool key_step = in.key != 0 || !in.text_input.empty();
-        if (key_step || !in.mouse_pressed) {
-            return abstract_item_view_t::interact(in);
-        }
-        if (in.hovered && in.mouse.y() < destination_rect().y()) {
+        const bool inside = rect().contains(pointer.position);
+        if (inside && pointer.position.y() < destination_rect().y()) {
             // The header strip is not row area: a press there neither moves the current cell nor
             // clears the selection, so it is consumed and nothing else happens.
-            return true;
+            event->accept();
+            return;
         }
-        const int column = column_at(in.mouse);
-        const bool consumed = abstract_item_view_t::interact(in);
+        const int column = column_at(pointer.position);
+        abstract_item_view_t::device_event(event);
         // The base's press decides whether a row became current; the column of the press belongs to
         // that same cell. A press that selected no row leaves no column behind either.
         set_current_column(current_row() >= 0 ? column : -1);
-        return consumed;
     }
 
     int table_view_t::column_count() const {
@@ -303,13 +284,16 @@ namespace hwshqtb::ui {
         damage_header();
     }
 
-    void table_view_t::content_change_event(content_change_event_t*) {
+    void table_view_t::content_changed() {
         damage_header(); // the titles come from the model that just changed
     }
 
     void table_view_t::set_current_column(int column) {
         const int count = column_count();
-        const int target = (column < 0 || count <= 0) ? -1 : std::min(column, count - 1);
+        // The writers pass -1 or a column of the current model: column_at() answers -1 for a point
+        // outside every column, and the key navigation stops at the bounds. A model with no columns
+        // has no current cell either.
+        const int target = (column < 0 || count <= 0) ? -1 : column;
         if (target == _current_column) {
             return;
         }
@@ -345,7 +329,7 @@ namespace hwshqtb::ui {
             return;
         }
         control_state_t state;
-        state.enabled = is_enabled();
+        state.enabled = enabled();
         // The strip first: it also covers the part of the band right of the last column, where no
         // column title lands.
         default_style().draw_control(control_element_enum::TABLE_HEADER, painter, strip, state);
@@ -359,7 +343,7 @@ namespace hwshqtb::ui {
         for (int column = first; column <= last; ++column) {
             std::string owned;
             const std::string_view text =
-                text_of(source->header_data(column, item_role_enum::DISPLAY), owned);
+                detail::text_of(source->header_data(column, item_role_enum::DISPLAY), owned);
             if (text.empty()) {
                 continue; // the strip already painted this cell's background
             }
@@ -392,9 +376,9 @@ namespace hwshqtb::ui {
         const int first = first_visible_column();
         const int last = last_visible_column();
         const int grid = std::max(0, default_style().pixel_metric(pixel_metric_enum::TABLE_GRID_WIDTH));
-        const bool focused = has_focus();
+        const bool has_item_focus = focused();
         control_state_t state;
-        state.enabled = is_enabled();
+        state.enabled = enabled();
         state.checked = is_row_selected(row);
         for (int column = first; column <= last; ++column) {
             const int width = column_width(column);
@@ -417,9 +401,9 @@ namespace hwshqtb::ui {
             }
             std::string owned;
             const std::string_view text =
-                text_of(source->data(row, column, item_role_enum::DISPLAY), owned);
+                detail::text_of(source->data(row, column, item_role_enum::DISPLAY), owned);
             state.text = text;
-            state.focused = focused && row == current_row() && column == current_column();
+            state.focused = has_item_focus && row == current_row() && column == current_column();
             if (text.empty() && !state.focused) {
                 continue; // nothing to draw, but the model was still asked
             }
@@ -430,7 +414,7 @@ namespace hwshqtb::ui {
         }
     }
 
-    bool table_view_t::handle_extra_key(const ::hwshqtb::gui::interaction_t& in) {
+    bool table_view_t::handle_extra_key(const ::hwshqtb::gui::input_t& in) {
         if (in.key == ::hwshqtb::gui::interaction_t::return_key) {
             if (current_row() >= 0 && current_column() >= 0) {
                 cell_activated(current_row(), current_column());

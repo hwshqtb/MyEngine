@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "hwshqtb/gui/font_t.h"
+#include "detail/focus_traversal.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/metaobject/register_object.h"
 #include "hwshqtb/ui/style_t.h"
@@ -181,24 +182,7 @@ namespace hwshqtb::ui {
     }
 
     bool tab_widget_t::page_has_focus() const {
-        widget_t* const page = page_at(_current);
-        if (page == nullptr) {
-            return false;
-        }
-        std::vector<const item_t*> pending{ page };
-        while (!pending.empty()) {
-            const item_t* const item = pending.back();
-            pending.pop_back();
-            if (item->has_focus()) {
-                return true;
-            }
-            for (std::size_t index = 0; index < item->item_count(); ++index) {
-                if (const item_t* const child = item->item_at_index(index)) {
-                    pending.push_back(child);
-                }
-            }
-        }
-        return false;
+        return detail::subtree_has_focus(page_at(_current));
     }
 
     ::hwshqtb::gui::extent_t tab_widget_t::size_hint() const {
@@ -241,19 +225,43 @@ namespace hwshqtb::ui {
         return floor;
     }
 
-    void tab_widget_t::geometry_change_event(geometry_change_event_t* event) {
-        widget_t::geometry_change_event(event); // the widget layer's re-layout and frame request
+    void tab_widget_t::geometry_event(geometry_event_t* event) {
+        widget_t::geometry_event(event); // the widget layer's re-layout and frame request
         update_pages();                         // ... then the pages follow the new content rect
     }
 
-    bool tab_widget_t::interact(const ::hwshqtb::gui::interaction_t& in) {
-        if (!is_enabled()) {
+    void tab_widget_t::device_event(::hwshqtb::gui::device_event_t* event) {
+        const ::hwshqtb::gui::pointer_t& pointer = event->pointer();
+        if (!enabled()) {
             _bar_pressed = false;
-            return false;
+            return;
+        }
+        const bool inside = rect().contains(pointer.position);
+        if (pointer.pressed && inside && tab_bar_rect().contains(pointer.position)) {
+            _bar_pressed = true;
+            const int index = tab_index_at(pointer.position);
+            if (index >= 0) {
+                set_current_index(index);
+            }
+            event->accept();
+            return;
+        }
+        if (pointer.released && _bar_pressed) {
+            _bar_pressed = false;
+            event->accept();
+            return;
+        }
+    }
+
+    void tab_widget_t::input_event(::hwshqtb::gui::input_event_t* event) {
+        const ::hwshqtb::gui::input_t& in = event->input();
+        if (!enabled()) {
+            _bar_pressed = false;
+            return;
         }
         if (in.key != 0) {
-            if (!has_focus() || page_has_focus() || _tabs.empty()) {
-                return false;
+            if (!focused() || page_has_focus() || _tabs.empty()) {
+                return;
             }
             int target = _current;
             if (in.key == ::hwshqtb::gui::interaction_t::left_key) {
@@ -269,33 +277,21 @@ namespace hwshqtb::ui {
                 target = count() - 1;
             }
             else {
-                return false;
+                return;
             }
             if (in.key_pressed) {
                 set_current_index(target);
             }
-            return true; // the widget owns the key, even when it is already at the end
+            event->accept(); // the widget owns the key, even when it is already at the end
+            return;
         }
-        if (in.mouse_pressed && in.hovered && tab_bar_rect().contains(in.mouse)) {
-            _bar_pressed = true;
-            const int index = tab_index_at(in.mouse);
-            if (index >= 0) {
-                set_current_index(index);
-            }
-            return true;
-        }
-        if (in.mouse_released && _bar_pressed) {
-            _bar_pressed = false;
-            return true;
-        }
-        return false;
     }
 
     void tab_widget_t::paint_event(paint_event_t* event) {
         ::hwshqtb::gui::painter_t& painter = event->painter();
         const style_t& style = default_style();
         control_state_t state;
-        state.enabled = is_enabled();
+        state.enabled = enabled();
         style.draw_control(control_element_enum::TAB_BAR, painter, tab_bar_rect(), state);
         for (int index = 0; index < count(); ++index) {
             state.checked = index == _current;

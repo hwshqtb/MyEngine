@@ -43,7 +43,7 @@ add_subdirectory(m21-canonical-name-test)
 # and enum), including the Queued invoke path.
 add_subdirectory(m22-shadowing-test)
 # M24: cvref_meta_type_t — the argument identity (bare type + cvref) and its one spelling. Nothing
-# consumes the type yet; this pins the identity rule and the raise of the ctest total to 52.
+# consumes the type yet; this pins the identity rule.
 add_subdirectory(m24-cvref-meta-type-test)
 # M25: overload resolution against one table — row_matches() (arity, bare spelling, the exact /
 # accommodating reference-kind rule, the member's own cvref) and meta_info_t::resolve_call(), with

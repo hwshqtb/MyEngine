@@ -17,7 +17,7 @@ namespace hwshqtb::ui {
     ///
     /// @par Why a plain class
     /// A group is not a visual element and owns nothing in the object tree: it is a plain class the
-    /// caller keeps alive, exactly like a layout or a router. It does NOT own its buttons (Qt's
+    /// caller keeps alive, exactly like a layout or a world. It does NOT own its buttons (Qt's
     /// QButtonGroup does not either).
     ///
     /// @par Lifetime
@@ -28,8 +28,8 @@ namespace hwshqtb::ui {
     ///
     /// @par Exclusivity
     /// While the group is exclusive (the default), checking one member clears the other members, each
-    /// of which emits toggled(false). A member of a group takes no part in the same-parent automatic
-    /// exclusivity of radio_button_t: the explicit group always wins over the automatic one.
+    /// of which emits checked_changed(false). A member of a group takes no part in the same-parent
+    /// automatic exclusivity of radio_button_t: the explicit group always wins over the automatic one.
     class HWSHQTB_UI_EXPORT radio_group_t final {
     public:
         /// @brief Construct an empty group.
@@ -47,8 +47,8 @@ namespace hwshqtb::ui {
         /// @brief Add @p button to the group, taking it away from any previous group.
         /// @param button The button to add; nullptr is ignored.
         /// @note When the group is exclusive and @p button is already checked, the other checked
-        ///       members are cleared (each emits toggled(false)). Adding an unchecked button changes
-        ///       no state.
+        ///       members are cleared (each emits checked_changed(false)). Adding an unchecked button
+        ///       changes no state.
         void add_button(radio_button_t* button);
 
         /// @brief Remove @p button from the group.

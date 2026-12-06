@@ -19,7 +19,7 @@ depends on the ones to its left:
 |---|---|---|
 | `metaobject` | — | Object tree, signals/slots, properties, reflected meta-info, event loop and timers, `any_t` |
 | `gui` | `metaobject` | Windows, painting, fonts, images, input events |
-| `ui` | `gui` | Items, widgets, layouts, controls, item views, input router, immediate-mode host |
+| `ui` | `gui` | Items, widgets, worlds (input session, focus and window host), layouts, controls, item views, immediate-mode host |
 | `audio` | `metaobject` | Output devices, push-mode streams, sound-file decoding |
 
 ### What works today
@@ -30,18 +30,22 @@ erased variadic sink); `Direct` / `Queued` / `BlockingQueued` / `Auto` dispatch 
 reflected properties with notifiers; plug-in loading (shared builds only); `event_t` hierarchy, filters,
 event loop and timers.
 
-**`gui`** — `window_t` over a platform seam with an SDL3 backend and an off-screen backend (same
-`paint_device_t`, so a frame can be rendered without a display); `painter_t` / `paint_engine_t` split so
-a backend only implements primitives; `region_t` / `transform_t` geometry; glyph-cached text with a font
-database behind a replaceable font-engine seam (built-in bitmap face and a Win32 engine); `image_t` with
-BMP, PNG and JPEG loading behind a replaceable decoder; UTF-8 text layout.
+**`gui`** — `window_t` over a platform seam with an SDL3 backend and an off-screen backend (the same
+`window_t`/`device_t` frame policy, so a frame can be rendered without a display); `painter_t` /
+`paint_engine_t` split so a backend only implements primitives; `region_t` / `transform_t` geometry;
+glyph-cached text with a font database behind a replaceable font-engine seam (built-in bitmap face
+and a Win32 engine); `image_t` with BMP, PNG and JPEG loading behind a replaceable decoder; UTF-8
+text layout.
 
-**`ui`** — `item_t` (tree node: geometry, visibility, constraints) and `widget_t` (renderable) split;
-box and grid layouts; a full set of controls (`push_button_t`, `check_box_t`, `radio_button_t`,
-`slider_t`, `line_edit_t`, `progress_bar_t`, `label_t`, `group_box_t`, `tab_widget_t`, `scroll_bar_t`,
-`scroll_view_t`) and model-driven views (`list_view_t`, `table_view_t`, `tree_view_t`); `input_router_t`
-for focus and pointer routing; and an immediate-mode host (`im_host_t`) that runs a code-driven UI *inside*
-the retained tree, so both styles compose in one window.
+**`ui`** — `item_t` / `item2d_t` (tree nodes: geometry, visibility, focus policy, size constraints),
+`widget_t` (a renderable node with a layout and a damage record) and `im_host_t` (a leaf whose frame
+handler drives controls by name) under one item hierarchy; box and grid layouts; a full set of controls
+(`push_button_t`, `check_box_t`, `radio_button_t`, `slider_t`, `line_edit_t`, `progress_bar_t`,
+`label_t`, `group_box_t`, `tab_widget_t`, `scroll_bar_t`, `scroll_view_t`) and model-driven views
+(`list_view_t`, `table_view_t`, `tree_view_t`); `world_t` (the ordered top-level item list plus the whole
+input session: hit testing, bubbling, pointer/hover cursors, keyboard focus and the Tab chain) and
+`widget_world_t` (the retained 2D world that composes a `gui::window_t` and hosts the widget tree), so
+the retained tree and the immediate host compose in one window.
 
 **`audio`** — device enumeration, push-mode output streams that mix on one device (a one-shot effect
 overlaps a looping track), WAV decoding through SDL and MP3 through the vendored minimp3, behind the same
@@ -62,7 +66,7 @@ The project is developed and tested in exactly one environment. Other platforms 
 | OS | Windows 11 x64 |
 | Environment | MSYS2, `UCRT64` (target `x86_64-w64-mingw32`) |
 | Compiler | **GCC 16.2.0** (MSYS2 build), `-std=c++26 -freflection` |
-| Build system | CMake 4.4.4 + Ninja 1.13.2 |
+| Build system | CMake 4.5.1 + Ninja 1.13.2 |
 | Build type | `Release` |
 
 The hard requirement is C++26 reflection: a stock MSYS2 GCC build does not have `-freflection`, so you
@@ -91,6 +95,7 @@ with `git submodule update --init --recursive`).
 | `examples/hello_gui` | The smallest window, end to end |
 | `examples/demo` | Core layer only: object tree, connections, properties, timers |
 | `examples/ui_demo` | The whole ui layer: retained tree, immediate-mode host, controls, views |
+| `examples/game_demo` | A frame-driven `world_t` over a plain `gui::window_t`: timer-driven simulation |
 | `examples/audio_demo` | Two output streams: a looping track and an overlapping one-shot click |
 | `examples/plugin` | A reflected plug-in (shared builds only) |
 

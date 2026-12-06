@@ -12,7 +12,7 @@
 
 using namespace hwshqtb::metaobject;
 
-struct bad_ambiguous_accessor : object_t {
+struct bad_ambiguous_accessor_t : object_t {
     OBJECT
 public:
     // Both overloads accept a double; the bare name "set_x" cannot choose between them.
@@ -22,8 +22,8 @@ public:
     void set_x(const double&) { }
     void set_x(double&&) { }
 };
-META_OBJECT(bad_ambiguous_accessor);
+META_OBJECT(bad_ambiguous_accessor_t);
 
 int main() {
-    (void)bad_ambiguous_accessor::static_meta_object.class_name();
+    (void)bad_ambiguous_accessor_t::static_meta_object.class_name();
 }

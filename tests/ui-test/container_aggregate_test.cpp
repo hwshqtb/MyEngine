@@ -394,7 +394,7 @@ int main() {
         const int tab_height = style.pixel_metric(pixel_metric_enum::TAB_HEIGHT);
         const int thickness = style.pixel_metric(pixel_metric_enum::SCROLL_BAR_THICKNESS);
 
-        // group box: layout hint + insets, the same number as before; the floor is the title's own
+        // group box: layout hint + insets, the composed number; the floor is the title's own
         // value because the child contributes nothing.
         group_box_t box;
         box.set_title("box");

@@ -13,7 +13,7 @@
 
 #include <hwshqtb/gui/window_event_t.h>
 #include <hwshqtb/metaobject/core_application.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/event_loop_t.h>
 #include <hwshqtb/metaobject/event_t.h>
 #include <hwshqtb/metaobject/macros.h>
@@ -97,13 +97,13 @@ struct slow_recorder_t: object_t {
     }
 };
 
-/// Counts paints and can post a NEW paint while handling a user event, i.e. from inside a phase.
+/// Counts frame requests and can post a NEW one while handling a user event, i.e. from inside a phase.
 struct paint_poster_t: object_t {
     int paints = 0;
     bool post_paint_on_user = false;
 
     bool event(event_t* e) override {
-        if (e->type() == event_type_enum::PAINT) {
+        if (e->type() == event_type_enum::UPDATE_REQUEST) {
             ++paints;
             e->accept();
             return true;
@@ -111,7 +111,7 @@ struct paint_poster_t: object_t {
         if (e->type() == event_type_enum::USER) {
             if (post_paint_on_user) {
                 post_paint_on_user = false;
-                event_dispatcher::instance().post_event(this, new event_t(event_type_enum::PAINT));
+                event_dispatcher_t::instance().post_event(this, new update_request_event_t);
             }
             e->accept();
             return true;
@@ -151,6 +151,34 @@ public:
 };
 META_OBJECT(phase_signal_receiver_t);
 
+/// Observes the loop's Quit handler: the base handler is still what leaves the loop.
+struct quit_probe_loop_t final: event_loop_t {
+    int quit_events = 0;
+
+protected:
+    void quit_event(quit_event_t* event) override {
+        ++quit_events;
+        event_loop_t::quit_event(event);
+    }
+};
+
+/// Observes the two object_t event handlers a plain dispatch reaches; the base handlers keep their
+/// behaviour (the meta call executes, the property notification is accepted).
+struct handler_probe_t final: phase_signal_receiver_t {
+    int meta_calls = 0;
+    int property_changes = 0;
+
+    void meta_call_event(meta_call_event_t* event) override {
+        ++meta_calls;
+        object_t::meta_call_event(event);
+    }
+
+    void dynamic_property_change_event(dynamic_property_change_event_t* event) override {
+        ++property_changes;
+        object_t::dynamic_property_change_event(event);
+    }
+};
+
 /// Publishes its destruction, so the deferred-delete phase test can observe both deletes.
 struct phase_victim_t: object_t {
     bool* destroyed = nullptr;
@@ -170,7 +198,7 @@ struct fanout_t: object_t {
     bool event(event_t* e) override {
         if (e->type() == event_type_enum::USER && target != nullptr) {
             for (int i = 0; i < 3; ++i) {
-                event_dispatcher::instance().post_event(
+                event_dispatcher_t::instance().post_event(
                     target, new probe_event_t(event_type_enum::USER, 120 + i));
             }
             posted += 3;
@@ -181,14 +209,15 @@ struct fanout_t: object_t {
     }
 };
 
-/// Calls core_application::process_events() from inside the running loop after queueing a PAINT
-/// before a USER event: the nested call must inherit the loop's phase, so the PAINT still comes last.
+/// Calls core_application::process_events() from inside the running loop after queueing a frame
+/// request before a USER event: the nested call must inherit the loop's phase, so the frame request
+/// still comes last.
 struct nested_process_probe_t: object_t {
     recorder_t* target = nullptr;
 
     bool event(event_t* e) override {
         if (e->type() == event_type_enum::USER && target != nullptr) {
-            core_application::post_event(target, new event_t(event_type_enum::PAINT));
+            core_application::post_event(target, new update_request_event_t);
             core_application::post_event(target,
                 new probe_event_t(event_type_enum::USER, 151));
             core_application::process_events(process_events_type_flag::ALL_EVENTS, 0);
@@ -252,7 +281,7 @@ using namespace m29_event_compression_test;  // the file-local test namespace st
 
 int main(int argc, char** argv) {
     core_application app(argc, argv);
-    auto& dispatcher = event_dispatcher::instance();
+    auto& dispatcher = event_dispatcher_t::instance();
 
     std::printf("== M29: event compression ==\n");
 
@@ -380,7 +409,7 @@ int main(int argc, char** argv) {
     for (int t = 0; t < thread_count; ++t) {
         workers.emplace_back([&concurrent, t] {
             for (int i = 0; i < posts_per_thread; ++i) {
-                event_dispatcher::instance().post_event(
+                event_dispatcher_t::instance().post_event(
                     &concurrent, new probe_event_t(event_type_enum::USER, t * 1000 + i));
             }
         });
@@ -458,15 +487,15 @@ int main(int argc, char** argv) {
     CHECK(recorded_value(phase_sequential, 2) == 83);
     CHECK(dispatcher.pending_event_count() == 0);
 
-    // (15) paint_last: the PAINT pending when the dispatch pass starts is delivered LAST, while the
-    //      other events keep their queue order.
+    // (15) paint_last: the frame request (update_request_event_t) pending when the dispatch pass
+    //      starts is delivered LAST, while the other events keep their queue order.
     event_phase_t paints_last;
     paints_last.budget = std::chrono::milliseconds(1000);
     paints_last.merge = false;
     paints_last.paint_last = true;
     recorder_t paint_order;
     dispatcher.post_event(&paint_order, new probe_event_t(event_type_enum::USER, 91));
-    dispatcher.post_event(&paint_order, new event_t(event_type_enum::PAINT));
+    dispatcher.post_event(&paint_order, new update_request_event_t);
     dispatcher.post_event(&paint_order, new probe_event_t(event_type_enum::USER, 92));
     CHECK(dispatcher.process_phase(process_events_type_flag::ALL_EVENTS, paints_last));
     CHECK(paint_order.records.size() == 3);
@@ -474,18 +503,19 @@ int main(int argc, char** argv) {
     CHECK(recorded_value(paint_order, 0) == 91);
     CHECK(paint_order.records[1].type == event_type_enum::USER);
     CHECK(recorded_value(paint_order, 1) == 92);
-    CHECK(paint_order.records[2].type == event_type_enum::PAINT);
+    CHECK(paint_order.records[2].type == event_type_enum::UPDATE_REQUEST);
 
-    // (16) A PAINT posted DURING the phase (update() from a handler) belongs to the next phase.
+    // (16) A frame request posted DURING the phase (update() from a handler) belongs to the next
+    //      phase: the requirement to paint is a level, so one delivery is enough, but it is not the
+    //      dispatch pass that started before the request existed.
     paint_poster_t poster;
     poster.post_paint_on_user = true;
     dispatcher.post_event(&poster, new event_t(event_type_enum::USER));
-    dispatcher.post_event(&poster, new event_t(event_type_enum::PAINT));
     CHECK(dispatcher.process_phase(process_events_type_flag::ALL_EVENTS, paints_last));
-    CHECK(poster.paints == 1);                     // only the paint pending at phase start
-    CHECK(dispatcher.pending_event_count() == 1);  // the handler's paint waits
+    CHECK(poster.paints == 0);                     // nothing was pending at this phase's start
+    CHECK(dispatcher.pending_event_count() == 1);  // the handler's request waits
     CHECK(dispatcher.process_phase(process_events_type_flag::ALL_EVENTS, paints_last));
-    CHECK(poster.paints == 2);
+    CHECK(poster.paints == 1);
     CHECK(dispatcher.pending_event_count() == 0);
 
     // (17) max_events bounds one phase; the rest stays queued and arrives in the following phases.
@@ -604,7 +634,7 @@ int main(int argc, char** argv) {
     dispatcher.post_event(&exec_receiver, new probe_event_t(event_type_enum::USER, 131));
     dispatcher.post_event(&exec_receiver, new probe_event_t(event_type_enum::USER, 132));
     dispatcher.post_event(&exec_receiver, new probe_event_t(event_type_enum::USER, 133));
-    dispatcher.post_event(&phased_loop, new event_t(event_type_enum::QUIT));
+    dispatcher.post_event(&phased_loop, new quit_event_t);
     CHECK(phased_loop.exec() == 0);
     CHECK(exec_receiver.records.size() == 1);
     CHECK(recorded_value(exec_receiver, 0) == 131);
@@ -632,8 +662,8 @@ int main(int argc, char** argv) {
 
     // (25) The application forwards its phase into the loop exec() creates, and a nested
     //      core_application::process_events(flags, maximum_time) goes through that same loop object
-    //      (so paint_last applies to the nested call). Queue PAINT before USER, then dispatch from a
-    //      slot: a nested call that ignored the loop would deliver PAINT first.
+    //      (so paint_last applies to the nested call). Queue a frame request before USER, then
+    //      dispatch from a slot: a nested call that ignored the loop would deliver it first.
     event_phase_t routed_phase;
     routed_phase.budget = std::chrono::milliseconds(1000);
     routed_phase.merge = false;
@@ -647,7 +677,7 @@ int main(int argc, char** argv) {
     CHECK(core_application::exec() == 0);
     CHECK(nested_target.records.size() == 2);
     CHECK(nested_target.records[0].type == event_type_enum::USER);
-    CHECK(nested_target.records[1].type == event_type_enum::PAINT);
+    CHECK(nested_target.records[1].type == event_type_enum::UPDATE_REQUEST);
     app.set_event_phase(std::nullopt);
     CHECK(!app.phase().has_value());
 
@@ -664,11 +694,23 @@ int main(int argc, char** argv) {
         CHECK(dispatcher.pending_event_count() == 0);
 
         // (26.1) The unit-level refusal, next to the timer / meta-call / deferred-delete precedents.
+        //        ONE child_event_t class carries ONE type code; ADDED and REMOVED are its internal
+        //        states, not two more codes.
         child_object_t child_head_object;
         child_object_t child_tail_object;
-        child_event_t child_head(event_type_enum::CHILD_ADDED, &child_head_object);
-        child_event_t child_tail(event_type_enum::CHILD_ADDED, &child_tail_object);
+        child_event_t child_head(child_event_t::child_state_enum::ADDED, &child_head_object);
+        child_event_t child_tail(child_event_t::child_state_enum::ADDED, &child_tail_object);
+        child_event_t child_removed(child_event_t::child_state_enum::REMOVED, &child_head_object);
+        CHECK(child_head.type() == event_type_enum::CHILD_EVENT);
+        CHECK(child_tail.type() == event_type_enum::CHILD_EVENT);
+        CHECK(child_removed.type() == event_type_enum::CHILD_EVENT);
+        CHECK(child_head.state() == child_event_t::child_state_enum::ADDED);
+        CHECK(child_tail.state() == child_event_t::child_state_enum::ADDED);
+        CHECK(child_removed.state() == child_event_t::child_state_enum::REMOVED);
+        CHECK(child_head.child() == &child_head_object);
+        CHECK(child_removed.child() == &child_head_object);
         CHECK(!child_head.merge_with(child_tail));
+        CHECK(!child_head.merge_with(child_removed)); // two states are two facts just the same
         dynamic_property_change_event_t property_head("caption");
         dynamic_property_change_event_t property_tail("enabled");
         CHECK(!property_head.merge_with(property_tail));
@@ -680,9 +722,12 @@ int main(int argc, char** argv) {
         child_object_t child_c;
         const std::size_t child_compressed_before = dispatcher.compressed_event_count();
         dispatcher.set_event_compression(true);
-        dispatcher.post_event(&child_observer, new child_event_t(event_type_enum::CHILD_ADDED, &child_a));
-        dispatcher.post_event(&child_observer, new child_event_t(event_type_enum::CHILD_ADDED, &child_b));
-        dispatcher.post_event(&child_observer, new child_event_t(event_type_enum::CHILD_ADDED, &child_c));
+        dispatcher.post_event(&child_observer,
+            new child_event_t(child_event_t::child_state_enum::ADDED, &child_a));
+        dispatcher.post_event(&child_observer,
+            new child_event_t(child_event_t::child_state_enum::ADDED, &child_b));
+        dispatcher.post_event(&child_observer,
+            new child_event_t(child_event_t::child_state_enum::REMOVED, &child_c));
         CHECK(dispatcher.pending_event_count() == 3);           // nothing was absorbed at post time
         CHECK(dispatcher.compressed_event_count() == child_compressed_before);
         dispatcher.set_event_compression(false);
@@ -725,6 +770,100 @@ int main(int argc, char** argv) {
         CHECK(pointer_observer.records.size() == 1
             && pointer_observer.records[0].type == event_type_enum::MOUSE_MOVE);
         CHECK(dispatcher.pending_event_count() == 0);
+    }
+
+    // (27) The Quit request reaches the loop through its handler: a quit_event_t is answered by
+    //      quit_event() exactly once (the accept bit is set), an ordinary event leaves that handler
+    //      alone, and a running loop stopped by the posted request reports exactly one handler call.
+    {
+        quit_probe_loop_t idle_loop;
+        quit_event_t quit_request;
+        CHECK(idle_loop.event(&quit_request));
+        CHECK(idle_loop.quit_events == 1);
+        CHECK(quit_request.is_accepted());
+
+        event_t timer_notice{ event_type_enum::TIMER };
+        CHECK(idle_loop.event(&timer_notice));   // the base object path still answers the timer
+        CHECK(idle_loop.quit_events == 1);       // ... without a second Quit handler call
+        CHECK(!idle_loop.event(nullptr));        // nullptr is not a quit request either
+
+        quit_probe_loop_t running_loop;
+        dispatcher.post_event(&running_loop, new quit_event_t);
+        CHECK(running_loop.exec() == 0);
+        CHECK(running_loop.quit_events == 1);
+        CHECK(!running_loop.is_running());
+    }
+
+    // (28) The two object_t handlers are where their event types land: a queued meta call runs through
+    //      meta_call_event(), a dynamic-property notification is accepted by
+    //      dynamic_property_change_event(), and an ordinary event reaches neither handler.
+    {
+        handler_probe_t handler_probe;
+        CHECK(handler_probe.connect("ping() const", &handler_probe, "on_ping()",
+            connection_type_flag::QUEUED).is_valid());
+        handler_probe.ping();
+        CHECK(dispatcher.pending_event_count() == 1);
+        dispatcher.send_posted_events();
+        CHECK(handler_probe.hits == 1);        // the queued invocation still executed ...
+        CHECK(handler_probe.meta_calls == 1);  // ... through the MetaCall handler
+
+        dynamic_property_change_event_t property_notice("caption");
+        CHECK(core_application::send_event(&handler_probe, &property_notice));
+        CHECK(handler_probe.property_changes == 1);
+        CHECK(property_notice.is_accepted());
+
+        event_t user_notice{ event_type_enum::USER };
+        CHECK(core_application::send_event(&handler_probe, &user_notice));
+        CHECK(handler_probe.meta_calls == 1);       // an ordinary event reaches neither handler
+        CHECK(handler_probe.property_changes == 1);
+
+        // DeferredDelete is the dispatcher's own type: the object base does not claim it, so a
+        // receiver sent one synchronously is neither deleted nor told it was handled.
+        deferred_delete_event_t deferred_notice(0, 0);
+        CHECK(!handler_probe.event(&deferred_notice));
+        CHECK(!deferred_notice.is_accepted());
+        CHECK(handler_probe.hits == 1);             // the receiver is still alive
+    }
+
+    // (29) An update_request_event_t is a coalescing FRAME REQUEST: one pending request per receiver is
+    //      enough (Qt QApplication::compressEvent), independent of the compression switch, and the
+    //      surviving event is the FIRST one. The type code is the Qt UpdateRequest value.
+    {
+        CHECK(dispatcher.pending_event_count() == 0);
+        CHECK(static_cast<std::uint16_t>(event_type_enum::UPDATE_REQUEST) == 76);
+
+        // The frame request is a level, not a fact: five posts for one receiver leave ONE pending entry
+        // even with compression OFF, and the counter witnesses that the other four were absorbed.
+        recorder_t update_observer;
+        const std::size_t update_compressed_before = dispatcher.compressed_event_count();
+        dispatcher.set_event_compression(false);
+        for (int index = 0; index < 5; ++index) {
+            dispatcher.post_event(&update_observer, new update_request_event_t);
+        }
+        CHECK(dispatcher.pending_event_count() == 1);
+        CHECK(dispatcher.compressed_event_count() == update_compressed_before + 4);
+        dispatcher.send_posted_events();
+        CHECK(update_observer.records.size() == 1);
+        CHECK(update_observer.records[0].type == event_type_enum::UPDATE_REQUEST);
+
+        // The fold is PER RECEIVER: another receiver's frame request keeps its own entry.
+        recorder_t other_update_observer;
+        dispatcher.post_event(&update_observer, new update_request_event_t);
+        dispatcher.post_event(&other_update_observer, new update_request_event_t);
+        CHECK(dispatcher.pending_event_count() == 2);
+        dispatcher.send_posted_events();
+        CHECK(update_observer.records.size() == 2);
+        CHECK(other_update_observer.records.size() == 1);
+        CHECK(other_update_observer.records[0].type == event_type_enum::UPDATE_REQUEST);
+
+        // The request carries no payload and clones as itself: it is the "a frame is due" level, the
+        // drawing payload is paint_event_t with the PAINT type.
+        update_request_event_t request;
+        CHECK(request.type() == event_type_enum::UPDATE_REQUEST);
+        CHECK(request.is_accepted()); // an unhandled request keeps the default accepted state
+        update_request_event_t* const copy = request.clone();
+        CHECK(copy != nullptr && copy->type() == event_type_enum::UPDATE_REQUEST);
+        delete copy;
     }
 
     dispatcher.set_event_compression(false);

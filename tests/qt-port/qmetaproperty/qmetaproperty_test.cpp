@@ -10,12 +10,12 @@
 //
 //   ported in full:
 //     isFinal(), qflags(), gadget(), mapProperty(), notifySignalIndex()
-//   ported in part — the missing assertions are ACCEPTED DIFFERENCES (owner-approved; the library's
-//   position is stated at each spot):
+//   ported in part — the missing assertions are ACCEPTED DIFFERENCES (the library's position is
+//   stated at each spot):
 //     hasStdCppSet(), isConstant(), conversion()
 //   not ported — accepted difference (the reason is at the spot where Qt's function would be):
 //     readAndWriteWithLazyRegistration()
-//   ported in part — one row stays out under ruling 11 (namespace-scope enums are out of scope):
+//   ported in part — one row stays out because namespace-scope enums are out of scope:
 //     enumsFlags()
 //
 // Spellings adapted to the library (nothing that is asserted changes meaning):
@@ -59,22 +59,22 @@ using namespace hwshqtb::metaobject;
 using int_map_t = std::map<int, int>;
 
 // Qt's CustomType: constructed from QString and convertible back to it. std::string is the QString
-// stand-in, so the two converters registered in main() are custom_type <-> std::string.
-struct custom_type {
+// stand-in, so the two converters registered in main() are custom_type_t <-> std::string.
+struct custom_type_t {
     int padding = 0;
     std::string str;
-    custom_type(const std::string& s = { }):
+    custom_type_t(const std::string& s = { }):
         str(s) { }
     operator std::string() const {
         return str;
     }
-    friend bool operator!=(const custom_type& a, const custom_type& b) {
+    friend bool operator!=(const custom_type_t& a, const custom_type_t& b) {
         return a.str != b.str;
     }
 };
 
 // Qt's MyGadget (Q_GADGET): a value type, not an object_t, reached as static_meta_object.
-struct my_gadget {
+struct my_gadget_t {
     GADGET
 
 public:
@@ -93,7 +93,7 @@ public:
     }
     std::string m_value;
 };
-META_OBJECT(my_gadget);
+META_OBJECT(my_gadget_t);
 
 // Qt's `class Base : public QObject { signals: void baseSignal(int); }`.
 struct base_t: object_t {
@@ -106,27 +106,27 @@ META_OBJECT(base_t);
 
 // Qt's tst_QMetaProperty. Some Q_PROPERTY entries exist only to serve an assertion that is marked at
 // its site (an accepted difference, or the ruling-11 omission).
-class tst_meta_property: public base_t {
+class tst_meta_property_t: public base_t {
     OBJECT
 
 public:
-    enum EnumType { EnumType1, EnumType2 };
+    enum enum_type_enum { EnumType1, EnumType2 };
     // Qt::AlignmentFlag stand-in (the library reflects only enums declared inside a type).
     enum alignment_flag { align_left = 0x1, align_right = 0x2, align_hcenter = 0x4 };
 
     // Qt: Q_PROPERTY(EnumType value WRITE setValue READ getValue) — hasStdCppSet()
     [[= make_property("value", "set_value")]]
-    EnumType value() const {
+    enum_type_enum value() const {
         return EnumType1;
     }
-    void set_value(EnumType) { }
+    void set_value(enum_type_enum) { }
 
     // Qt: Q_PROPERTY(EnumType value2 WRITE set_value READ get_value) — hasStdCppSet()
     [[= make_property("value2", "set_value2")]]
-    EnumType value2() const {
+    enum_type_enum value2() const {
         return EnumType1;
     }
-    void set_value2(EnumType) { }
+    void set_value2(enum_type_enum) { }
 
     // Qt: Q_PROPERTY(int value8 READ value8) — isConstant()
     [[= make_property("value8")]]
@@ -153,7 +153,7 @@ public:
 
     // Qt: Q_PROPERTY(CustomType custom MEMBER custom) — conversion()
     [[= make_property("custom", "set_custom")]]
-    custom_type custom;
+    custom_type_t custom;
 
     // Qt: Q_PROPERTY(QMap<int, int> map MEMBER map) — mapProperty()
     [[= make_property("map")]]
@@ -178,7 +178,7 @@ public:
     void reset_value7() {
         value7 = "reset";
     }
-    void set_custom(custom_type c) {
+    void set_custom(custom_type_t c) {
         custom = std::move(c);
     }
 };
@@ -189,32 +189,34 @@ public:
 // reflection-built table stores, so the two agree by construction.
 // ---------------------------------------------------------------------------
 
-META_OBJECT(tst_meta_property);
+META_OBJECT(tst_meta_property_t);
 
 // Qt's EnumFlagsTester — enumsFlags().
 enum free_enum { free_enum_value1, free_enum_value2 };
 
-struct enum_flags_tester: object_t {
+struct enum_flags_tester_t: object_t {
     OBJECT
 
 public:
-    enum TestEnum { e1, e2 };
-    // Qt: Q_DECLARE_FLAGS(TestFlags, TestFlag) — flag_t<TestFlag> is the library's value layer.
-    enum TestFlag { flag1 = 0x1, flag2 = 0x2 };
+    enum test_enum { e1, e2 };
+    // Qt: Q_DECLARE_FLAGS(TestFlags, TestFlag) — flag_t<test_flag> is the library's value layer.
+    enum test_flag { flag1 = 0x1, flag2 = 0x2 };
+    /// @brief A bit set of test_flag values.
+    using test_t = flag_t<test_flag>;
 
     [[= make_property("enumProperty", "set_enum_property")]]
-    TestEnum enum_property() const {
+    test_enum enum_property() const {
         return m_enum;
     }
-    void set_enum_property(TestEnum e) {
+    void set_enum_property(test_enum e) {
         m_enum = e;
     }
 
     [[= make_property("flagProperty", "set_flag_property")]]
-    flag_t<TestFlag> flag_property() const {
+    flag_t<test_flag> flag_property() const {
         return m_flags;
     }
-    void set_flag_property(flag_t<TestFlag> f) {
+    void set_flag_property(flag_t<test_flag> f) {
         m_flags = f;
     }
 
@@ -239,15 +241,15 @@ public:
     }
 
 private:
-    TestEnum m_enum = e1;
-    flag_t<TestFlag> m_flags;
+    test_enum m_enum = e1;
+    flag_t<test_flag> m_flags;
     free_enum m_free_enum = free_enum_value1;
     narrow_enum m_narrow = narrow_enum::narrow_zero;
 };
 
-// No declarations to make here either: enum_flags_tester's table produces every type interface it
+// No declarations to make here either: enum_flags_tester_t's table produces every type interface it
 // needs from the reflections themselves.
-META_OBJECT(enum_flags_tester);
+META_OBJECT(enum_flags_tester_t);
 
 namespace qmetaproperty_test {
 
@@ -281,29 +283,29 @@ bool throws_bad_any_cast(F&& f) {
 }
 
 // ported from tst_qmetaproperty.cpp: hasStdCppSet()
-void has_std_cpp_set(tst_meta_property& self) {
+void has_std_cpp_set(tst_meta_property_t& self) {
     const meta_object_t* mo = self.meta_object();
 
     meta_property_t prop = mo->property(mo->index_of_property("value"));
     CHECK(prop.is_valid());
-    // ACCEPTED DIFFERENCE (owner-approved; Qt line 85, QVERIFY(prop.hasStdCppSet())): moc bookkeeping
+    // ACCEPTED DIFFERENCE (Qt line 85, QVERIFY(prop.hasStdCppSet())): moc bookkeeping
     // only — Qt reports whether the writer was written as the conventional set<Property> name. This
     // library resolves the writer from the annotation's explicit name, so there is no
     // convention-versus-explicit distinction to expose; the query is not part of its meta API.
 
     prop = mo->property(mo->index_of_property("value2"));
     CHECK(prop.is_valid());
-    // ACCEPTED DIFFERENCE (owner-approved; Qt line 89, QVERIFY(!prop.hasStdCppSet())): same reason —
+    // ACCEPTED DIFFERENCE (Qt line 89, QVERIFY(!prop.hasStdCppSet())): same reason —
     // the writer is whatever name the annotation gives, not a naming convention.
 }
 
 // ported from tst_qmetaproperty.cpp: isConstant()
-void is_constant(tst_meta_property& self) {
+void is_constant(tst_meta_property_t& self) {
     const meta_object_t* mo = self.meta_object();
 
     meta_property_t prop = mo->property(mo->index_of_property("value8"));
     CHECK(prop.is_valid());
-    // ACCEPTED DIFFERENCE (owner-approved; Qt line 98, QVERIFY(!prop.isConstant()) for a read-only
+    // ACCEPTED DIFFERENCE (Qt line 98, QVERIFY(!prop.isConstant()) for a read-only
     // property WITHOUT the CONSTANT attribute): this library derives constness from the value facts —
     // "no writer and no notifier" (meta_property_t.h) — because a declaration-based CONSTANT could lie
     // (marked constant while a writer still exists). Value-derived is the design.
@@ -314,7 +316,7 @@ void is_constant(tst_meta_property& self) {
 }
 
 // ported from tst_qmetaproperty.cpp: isFinal()
-void is_final(tst_meta_property& self) {
+void is_final(tst_meta_property_t& self) {
     const meta_object_t* mo = self.meta_object();
 
     meta_property_t prop = mo->property(mo->index_of_property("value10"));
@@ -327,7 +329,7 @@ void is_final(tst_meta_property& self) {
 }
 
 // ported from tst_qmetaproperty.cpp: qflags()
-void qflags(tst_meta_property& self) {
+void qflags(tst_meta_property_t& self) {
     const meta_object_t* mo = self.meta_object();
 
     meta_property_t prop = mo->property(mo->index_of_property("qflags_value"));
@@ -342,7 +344,7 @@ void qflags(tst_meta_property& self) {
 
 // ported from tst_qmetaproperty.cpp: gadget()
 void gadget() {
-    const meta_object_t& mo = my_gadget::static_meta_object;
+    const meta_object_t& mo = my_gadget_t::static_meta_object;
     meta_property_t value_prop = mo.property(mo.index_of_property("value"));
     CHECK(value_prop.is_valid());
     // Qt: QCOMPARE(valueProp.metaType(), QMetaType::fromType<QString>()). The property type is the
@@ -351,7 +353,7 @@ void gadget() {
     CHECK(value_prop.type_name() == meta_info_t::registered_type_name<std::string>());
     CHECK(meta_type_t::resolve_global(value_prop.type_name()).is<std::string>());
     {
-        my_gadget g;
+        my_gadget_t g;
         std::string hello = "hello";
         CHECK(value_prop.write(g, any_t(hello)));
         CHECK(g.m_value == "hello");
@@ -361,8 +363,7 @@ void gadget() {
     }
 }
 
-// ACCEPTED DIFFERENCE (owner-approved; Qt lines 285-299) — readAndWriteWithLazyRegistration() is not
-// ported.
+// ACCEPTED DIFFERENCE (Qt lines 285-299) — readAndWriteWithLazyRegistration() is not ported.
 // The registry is read-only during use by design; implicit / lazy registration was deliberately
 // removed (meta_type_t.h: "types must be registered explicitly at start-up"). The derived-pointer ->
 // base-pointer conversion the Qt test also exercises belongs to the same Qt machinery and is absent
@@ -370,7 +371,7 @@ void gadget() {
 // object_pointer_t<object_t> entry, with no T* -> base-T* converter.
 
 // ported from tst_qmetaproperty.cpp: mapProperty()
-void map_property(tst_meta_property& self) {
+void map_property(tst_meta_property_t& self) {
     self.map.insert({ 5, 9 });
     any_t v1 = any_t(self.map); // Qt: QVariant v1 = QVariant::fromValue(map) (unused, as in Qt)
     (void)v1;
@@ -380,16 +381,16 @@ void map_property(tst_meta_property& self) {
 }
 
 // ported from tst_qmetaproperty.cpp: conversion()
-void conversion(tst_meta_property& self) {
+void conversion(tst_meta_property_t& self) {
     // Qt: QMetaType::registerConverter<QString, CustomType>() and
     //     QMetaType::registerConverter<CustomType, QString>() — done in main() for
-    //     custom_type <-> std::string.
+    //     custom_type_t <-> std::string.
     std::string hello = "Hello";
 
     // Write to a QString property using a CustomType in a QVariant.
     const meta_property_t value7_p = self.meta_object()->property("value7");
     CHECK(value7_p.is_valid());
-    CHECK(value7_p.write(self, any_t(custom_type(hello))));
+    CHECK(value7_p.write(self, any_t(custom_type_t(hello))));
     CHECK(self.value7 == hello);
 
     // Write to a CustomType property using a QString in a QVariant.
@@ -409,7 +410,7 @@ void conversion(tst_meta_property& self) {
     CHECK(self.value7 == hello);
     CHECK(self.custom.str == hello);
 
-    // ACCEPTED DIFFERENCE (owner-approved; Qt lines 341-345: writing an EMPTY QVariant, which Qt turns
+    // ACCEPTED DIFFERENCE (Qt lines 341-345: writing an EMPTY QVariant, which Qt turns
     // into "default object" or "reset resetable"): this library throws bad_any_uninitialized_t on an
     // uninitialised any_t by design — Qt's reset-on-empty would silently mask a "forgot to set the
     // value" caller bug.
@@ -417,19 +418,19 @@ void conversion(tst_meta_property& self) {
 
 // ported from tst_qmetaproperty.cpp: enumsFlags()
 void enums_flags() {
-    enum_flags_tester t;
+    enum_flags_tester_t t;
     const meta_object_t* mo = t.meta_object();
 
     const index_t enum_index = mo->index_of_property("enumProperty");
     CHECK(enum_index != index_npos);
     const meta_property_t enum_property = mo->property(enum_index);
     // Qt: enumProperty.metaType().flags().testFlag(QMetaType::IsEnumeration)
-    CHECK(bool(enum_property.type(t).tag() & type_tag_flag::IS_ENUM));
+    CHECK(bool(enum_property.type().tag() & type_tag_flag::IS_ENUM));
     // Qt: QVERIFY(enumProperty.write(&t, QVariant(int(e2)))) + QCOMPARE(t.enumProperty(), e2). The
     // structural integer -> enum conversion (meta_type_t::convert) makes the write work without a
     // registered converter: C++ itself allows an enum to be initialised from an integer.
-    CHECK(enum_property.write(t, any_t(static_cast<int>(enum_flags_tester::e2))));
-    CHECK(t.enum_property() == enum_flags_tester::e2);
+    CHECK(enum_property.write(t, any_t(static_cast<int>(enum_flags_tester_t::e2))));
+    CHECK(t.enum_property() == enum_flags_tester_t::e2);
     // Qt: QVERIFY(enumProperty.enumerator().isValid()) — OK: Q_ENUM.
     CHECK(enum_property.enumerator().is_valid());
 
@@ -439,18 +440,18 @@ void enums_flags() {
     // Qt asserts the single QMetaType::IsEnumeration flag here; this library keeps "is an enum"
     // (IS_ENUM) and "wraps an enum" (IS_FLAGS) apart, and a flag_t<E> property is the wrapper — either
     // side answers Qt's question.
-    CHECK(bool(flags_property.type(t).tag()
+    CHECK(bool(flags_property.type().tag()
                & (type_tag_t(type_tag_flag::IS_ENUM) | type_tag_flag::IS_FLAGS)));
     // Qt: QVERIFY(flagsProperty.write(&t, QVariant(int(flag2)))) + QCOMPARE(t.flagProperty(), flag2):
     // the same structural integer -> flags conversion, reading/writing the wrapper's `data`.
-    CHECK(flags_property.write(t, any_t(static_cast<int>(enum_flags_tester::flag2))));
-    CHECK(t.flag_property() == enum_flags_tester::flag2);
+    CHECK(flags_property.write(t, any_t(static_cast<int>(enum_flags_tester_t::flag2))));
+    CHECK(t.flag_property() == enum_flags_tester_t::flag2);
     // Extension (not a Qt assertion): a multi-bit value round-trips through the wrapper's `data` — the
     // conversion reads the bit set, never the wrapper's operator bool.
     CHECK(flags_property.write(t, any_t(3)));
     CHECK(t.flag_property().data == 3);
     // Qt: QVERIFY(!flagsProperty.enumerator().isValid()); // Not using Q_FLAG.
-    // Deliberate consequence of the approved design: the flags wrapper always records its enum, so the
+    // Deliberate consequence of the design: the flags wrapper always records its enum, so the
     // handle is valid here even though the port has no Q_FLAG declaration to apply (Qt returns invalid
     // only because Q_FLAG was not used).
     CHECK(flags_property.enumerator().is_valid());
@@ -458,7 +459,7 @@ void enums_flags() {
     const index_t free_enum_index = mo->index_of_property("freeEnumProperty");
     CHECK(free_enum_index != index_npos);
     const meta_property_t free_enum_property = mo->property(free_enum_index);
-    CHECK(bool(free_enum_property.type(t).tag() & type_tag_flag::IS_ENUM));
+    CHECK(bool(free_enum_property.type().tag() & type_tag_flag::IS_ENUM));
     // Qt: QVariant(FreeEnumValue2) — a value of the enum's own type, so no conversion is needed.
     CHECK(free_enum_property.write(t, any_t(free_enum_value2)));
     CHECK(t.free_enum_property() == free_enum_value2);
@@ -467,7 +468,7 @@ void enums_flags() {
     // is found (same answer as Qt).
     CHECK(!free_enum_property.enumerator().is_valid());
 
-    // NOT PORTED (ruling 11): Qt's remaining five properties (namespacedEnumProperty,
+    // Qt's remaining five properties (namespacedEnumProperty,
     // qtNamespacedEnumProperty, qtNamespacedFlagProperty, sepEnum, sepFlags; lines 380-418) are
     // Q_ENUM_NS / Q_FLAG declarations of NAMESPACE-scope enums. This library reflects only enums
     // declared inside a type (documented in meta_enum_t.h), so those rows stay out.
@@ -476,31 +477,31 @@ void enums_flags() {
 // Extension (not a Qt test function): the structural conversion's width rule. An integer that does not
 // fit the target enum's underlying width is rejected without truncation; an in-width one is accepted.
 void width_rule() {
-    enum_flags_tester t;
+    enum_flags_tester_t t;
     const meta_property_t narrow = t.meta_object()->property("narrowEnumProperty");
     CHECK(narrow.is_enum_type());
 
     // narrow_enum's underlying type is std::uint8_t: 300 and -1 are outside its width.
     CHECK(throws_bad_any_cast([&] { (void)narrow.write(t, any_t(300)); }));
-    CHECK(t.narrow_enum_property() == enum_flags_tester::narrow_enum::narrow_zero);
+    CHECK(t.narrow_enum_property() == enum_flags_tester_t::narrow_enum::narrow_zero);
     CHECK(throws_bad_any_cast([&] { (void)narrow.write(t, any_t(-1)); }));
-    CHECK(t.narrow_enum_property() == enum_flags_tester::narrow_enum::narrow_zero);
+    CHECK(t.narrow_enum_property() == enum_flags_tester_t::narrow_enum::narrow_zero);
 
     // 200 fits: it is stored, and the value is the enumerator pattern, not a truncation.
     CHECK(narrow.write(t, any_t(200)));
-    CHECK(t.narrow_enum_property() == static_cast<enum_flags_tester::narrow_enum>(200));
+    CHECK(t.narrow_enum_property() == static_cast<enum_flags_tester_t::narrow_enum>(200));
 
     // Widening always fits: an enum value read as an integer (the other side of the structural pair).
-    CHECK(any_t(enum_flags_tester::e2).as<int>() == 1);
+    CHECK(any_t(enum_flags_tester_t::e2).as<int>() == 1);
 
     // Extension: an ill-formed USER conversion pair is refused at compile time (returns false) instead
     // of instantiating a converter that cannot compile. Integer <-> enum does not use this path at all
     // (it is the structural rule above).
-    CHECK((!register_conversion<int, enum_flags_tester::TestEnum>()));
+    CHECK((!register_conversion<int, enum_flags_tester_t::test_enum>()));
 }
 
 // ported from tst_qmetaproperty.cpp: notifySignalIndex()
-void notify_signal_index(tst_meta_property& self) {
+void notify_signal_index(tst_meta_property_t& self) {
     const meta_object_t* mo = self.meta_object();
     const index_t prop_index = mo->index_of_property("propWithInheritedSig");
     const meta_property_t prop_with_inherited_sig = mo->property(prop_index);
@@ -521,12 +522,12 @@ void notify_signal_index(tst_meta_property& self) {
     CHECK(prop_with_inherited_sig.writer().is_valid() == false);   // no writer was declared
 }
 
-// Extension (not a Qt test function): AUDIT of the bare-name annotations. Every accessor the
+// Extension (not a Qt test function): the bare-name annotations. Every accessor the
 // annotations name must actually resolve — a bare name carries no parameter spelling, so a renamed
-// function or a parameter type that no longer matches the property type would silently turn the
-// property read-only. This is the regression net for the migration back from complete signatures.
+// function or a parameter type that does not match the property type would silently turn the
+// property read-only.
 void accessor_audit() {
-    const meta_object_t& gadget_meta = my_gadget::static_meta_object;
+    const meta_object_t& gadget_meta = my_gadget_t::static_meta_object;
     const meta_property_t gadget_value = gadget_meta.property("value");
     // The stored writer signature keeps the ORIGINAL spelling of the property type; std::string is
     // only the alias a caller writes, so the expectation comes from the library.
@@ -536,7 +537,7 @@ void accessor_audit() {
     CHECK(gadget_value.writer().signature() == "set_value(" + std_string_name + ")");
     CHECK(gadget_value.reseter().signature() == "reset_value()");
 
-    tst_meta_property self;
+    tst_meta_property_t self;
     const meta_object_t* mo = self.meta_object();
     const auto writable = [&](const char* name) {
         const meta_property_t prop = mo->property(name);
@@ -557,7 +558,7 @@ void accessor_audit() {
     CHECK(inherited.is_notifiable());
     CHECK(inherited.notifier().signature() == "base_signal(int) const");
 
-    enum_flags_tester tester;
+    enum_flags_tester_t tester;
     const meta_object_t* tester_meta = tester.meta_object();
     for (const char* name : { "enumProperty", "flagProperty", "freeEnumProperty", "narrowEnumProperty" }) {
         const meta_property_t prop = tester_meta->property(name);
@@ -578,22 +579,22 @@ int main(int argc, char** argv) {
     // conversion(): Qt's QMetaType::registerConverter calls. Registered once in the process-wide
     // conversion map; the property write path resolves both endpoints through the same registry, so
     // both see this converter.
-    register_conversion<custom_type, std::string>(); // Qt: <CustomType, QString>
-    register_conversion<std::string, custom_type>(); // Qt: <QString, CustomType>
+    register_conversion<custom_type_t, std::string>(); // Qt: <CustomType, QString>
+    register_conversion<std::string, custom_type_t>(); // Qt: <QString, CustomType>
 
     // The property type NAMES this test resolves through the reflected tables. std::string and int
-    // come from core_application's constructor; custom_type from the conversions above (they register
+    // come from core_application's constructor; custom_type_t from the conversions above (they register
     // their endpoints); std::map<int,int> from the any_t(self.map) in mapProperty(). The enum / flag
     // types are only used here, so they are registered explicitly.
-    (void)meta_type_t::register_type<tst_meta_property::EnumType>();
-    (void)meta_type_t::register_type<enum_flags_tester::TestEnum>();
-    (void)meta_type_t::register_type<hwshqtb::metaobject::flag_t<enum_flags_tester::TestFlag>>();
-    (void)meta_type_t::register_type<enum_flags_tester::narrow_enum>();
+    (void)meta_type_t::register_type<tst_meta_property_t::enum_type_enum>();
+    (void)meta_type_t::register_type<enum_flags_tester_t::test_enum>();
+    (void)meta_type_t::register_type<hwshqtb::metaobject::flag_t<enum_flags_tester_t::test_flag>>();
+    (void)meta_type_t::register_type<enum_flags_tester_t::narrow_enum>();
     (void)meta_type_t::register_type<free_enum>();
 
     std::printf("== Qt port: qmetaproperty ==\n");
 
-    tst_meta_property self;
+    tst_meta_property_t self;
 
     has_std_cpp_set(self);
     is_constant(self);

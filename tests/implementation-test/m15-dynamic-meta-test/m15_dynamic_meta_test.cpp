@@ -61,7 +61,7 @@ void read_value(void* obj, void** params) {
 }
 
 /// A notifier thunk for a run-time built property. Only its existence matters here: is_notifiable() is
-/// the notifier fact (M17 stage 3), and this test asserts that query, not the emission.
+/// the notifier fact, and this test asserts that query, not the emission.
 void notify_value(void*, void**) { }
 
 /// A static object the dynamic type can talk to.
@@ -213,7 +213,7 @@ int main(int argc, char** argv) {
     }
     CHECK(threw_required_hidden);
 
-    // M17 stage 3: bindability is value-derived — a property is bindable iff it has a notifier, so
+    // Bindability is value-derived — a property is bindable iff it has a notifier, so
     // is_notifiable() is the whole query. The same writable property answers true only when the
     // builder is given a notifier.
     {

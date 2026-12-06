@@ -62,7 +62,7 @@ namespace hwshqtb::ui {
         _anchor = _cursor;
         _offset_pixels = 0;
         update(); // the text and the caret are drawn content: the frame has to repaint them
-        text_changed(_text); // a state notification: no edited commit and no User event
+        text_changed(_text); // a state notification: no edited commit
     }
 
     std::string_view line_edit_t::text() const {
@@ -138,10 +138,6 @@ namespace hwshqtb::ui {
         update(); // the caret moved even when the text was already empty
     }
 
-    bool line_edit_t::text_changed() const {
-        return _edited;
-    }
-
     std::size_t line_edit_t::selection_start() const {
         return std::min(_cursor, _anchor);
     }
@@ -163,9 +159,10 @@ namespace hwshqtb::ui {
 
     void line_edit_t::edit_text(std::string updated, std::size_t cursor) {
         _text = std::move(updated);
-        _cursor = std::min(cursor, _text.size());
+        // Every caller passes a position of the text it hands over (the end position for an append),
+        // so the cursor is already in range.
+        _cursor = cursor;
         _anchor = _cursor;
-        _edited = true;
         update();            // the edited text is drawn content
         text_changed(_text); // any-source notification
         edited(_text);       // the user's edit: the ordinary commit signal
@@ -272,17 +269,16 @@ namespace hwshqtb::ui {
                                          size_hint().height() };
     }
 
-    bool line_edit_t::interact(const ::hwshqtb::gui::interaction_t& in) {
+    void line_edit_t::input_event(::hwshqtb::gui::input_event_t* event) {
+        const ::hwshqtb::gui::input_t& in = event->input();
         const std::size_t cursor_before = _cursor;
         const std::size_t anchor_before = _anchor;
-        // edited is a PER-FRAME result: it is cleared by the next frame that drives the control.
-        _edited = false;
 
-        if (!is_enabled()) {
-            return false;
+        if (!enabled()) {
+            return;
         }
-        if (!has_focus()) {
-            return false; // the text target is the focused control only
+        if (!focused()) {
+            return; // the text target is the focused control only
         }
 
         bool consumed = false;
@@ -366,7 +362,9 @@ namespace hwshqtb::ui {
         if (_cursor != cursor_before || _anchor != anchor_before) {
             update(); // the caret and the selection are drawn content: repaint them
         }
-        return consumed;
+        if (consumed) {
+            event->accept();
+        }
     }
 
     void line_edit_t::paint_event(paint_event_t* event) {
@@ -380,8 +378,8 @@ namespace hwshqtb::ui {
                                               std::max(0, bounds.height() - 2 * vertical) };
 
         control_state_t state;
-        state.enabled = is_enabled();
-        state.focused = has_focus();
+        state.enabled = enabled();
+        state.focused = focused();
         style.draw_control(control_element_enum::LINE_EDIT_FRAME, painter, bounds, state);
         if (content.isEmpty()) {
             return;

@@ -77,9 +77,9 @@ namespace hwshqtb::gui {
 
     private:
         /// @brief The laid-out data: one segment per engine plus the runs over it.
-        struct impl;
+        struct impl_t;
         /// @brief The laid-out data.
-        std::unique_ptr<impl> _impl;
+        std::unique_ptr<impl_t> _impl;
     };
 }
 

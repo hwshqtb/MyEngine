@@ -43,7 +43,7 @@ namespace hwshqtb::ui {
     /// stage: it enforces neither the minimum floor nor the overfull rule.
     ///
     /// @par Alignment
-    /// item_t::alignment() acts on two different things, one per axis.
+    /// item2d_t::alignment() acts on two different things, one per axis.
     ///
     ///  - The CROSS axis uses the bits to PLACE the child: its cell is the whole content extent, so a
     ///    child that came out smaller than the cell (capped by its maximum, pinned by a fixed size)
@@ -58,9 +58,8 @@ namespace hwshqtb::ui {
     ///    goes to the remaining expanding children or stays unused.
     ///
     /// The compression and overfull rules never read the bits: when the content does not fit, an
-    /// aligned child is cut exactly like an unaligned one. An axis without a bit keeps the fill/size
-    /// behaviour it had before alignment existed, so alignment_flag::NONE — the default — lays out
-    /// byte for byte as before.
+    /// aligned child is cut exactly like an unaligned one. On an axis without a bit the behaviour is
+    /// the plain fill/size rule, and alignment_flag::NONE — the default — is that behaviour.
     class HWSHQTB_UI_EXPORT box_layout_t : public layout_t {
     public:
         /// @brief Construct a box layout along @p orientation.

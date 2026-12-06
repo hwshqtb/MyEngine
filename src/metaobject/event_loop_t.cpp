@@ -1,10 +1,12 @@
 #include <hwshqtb/metaobject/event_loop_t.h>
 
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/thread_data_t.h>
 
 #include <chrono>
 #include <cstddef>
+
+#include "detail/event_round.h"
 
 namespace hwshqtb::metaobject {
     namespace {
@@ -32,29 +34,14 @@ namespace hwshqtb::metaobject {
     event_loop_t::~event_loop_t() = default;
 
     bool event_loop_t::process_events(process_events_type_t flags) {
-        return event_dispatcher::instance().process_events(flags);
+        return event_dispatcher_t::instance().process_events(flags);
     }
 
     void event_loop_t::process_events(process_events_type_t flags, int maximum_time) {
-        auto& dispatcher = event_dispatcher::instance();
-        const auto span = std::chrono::milliseconds(maximum_time > 0 ? maximum_time : 0);
-        const auto deadline = std::chrono::steady_clock::now() + span;
         // Each round blocks for a short while at most (the platform wait inside the dispatcher)
         // and returns once the deadline is reached. A nested call on a loop that has a phase uses
         // the same phase policy.
-        const std::optional<event_phase_t> phase_policy = _phase;
-        if (phase_policy.has_value()) {
-            do {
-                dispatcher.process_phase(flags, *phase_policy);
-            }
-            while (std::chrono::steady_clock::now() < deadline);
-        }
-        else {
-            do {
-                dispatcher.process_events(flags);
-            }
-            while (std::chrono::steady_clock::now() < deadline);
-        }
+        detail::run_rounds_until(detail::deadline_after(maximum_time), flags, _phase);
     }
 
     void event_loop_t::set_phase(std::optional<event_phase_t> phase) {
@@ -80,27 +67,27 @@ namespace hwshqtb::metaobject {
         // loop_level()) for the duration of this run: the node lives here, on the stack, so
         // registration is undone on every exit path, including an exception from a slot.
         // core_application::exit() broadcasts through the same stack.
-        struct loop_stack_guard {
+        struct loop_stack_guard_t {
             detail::thread_data_t& data;
             detail::event_loop_stack_node_t node;
 
-            explicit loop_stack_guard(event_loop_t* loop) noexcept
+            explicit loop_stack_guard_t(event_loop_t* loop) noexcept
                 : data(detail::thread_data_t::current()) {
                 node.loop = loop;
                 data.push_loop(node);
             }
 
-            ~loop_stack_guard() {
+            ~loop_stack_guard_t() {
                 data.pop_loop(node);
             }
 
-            loop_stack_guard(const loop_stack_guard&) = delete;
-            loop_stack_guard& operator=(const loop_stack_guard&) = delete;
+            loop_stack_guard_t(const loop_stack_guard_t&) = delete;
+            loop_stack_guard_t& operator=(const loop_stack_guard_t&) = delete;
         } guard(this);
 
         _running.store(true, std::memory_order_relaxed);
 
-        auto& dispatcher = event_dispatcher::instance();
+        auto& dispatcher = event_dispatcher_t::instance();
         // The loop snapshots the policy when it starts: a set_phase() from inside a slot applies to
         // the next exec(), not to the loop that is already running.
         const std::optional<event_phase_t> phase_policy = _phase;
@@ -157,7 +144,7 @@ namespace hwshqtb::metaobject {
     }
 
     void event_loop_t::wake_up() {
-        event_dispatcher::instance().wake_up();
+        event_dispatcher_t::instance().wake_up();
     }
 
     void event_loop_t::exit(int return_code) {
@@ -169,7 +156,7 @@ namespace hwshqtb::metaobject {
         // variable). The dispatcher is the LOOP thread's, not the caller's: it was published by
         // run_exec(). When the pointer is not visible yet the loop has not reached its wait
         // (it checks _quit before any wait), or the 1 ms backstop bounds the delay.
-        if (event_dispatcher* dispatcher = _dispatcher.load(std::memory_order_acquire);
+        if (event_dispatcher_t* dispatcher = _dispatcher.load(std::memory_order_acquire);
             dispatcher != nullptr) {
             dispatcher->wake_up();
         }
@@ -180,12 +167,21 @@ namespace hwshqtb::metaobject {
     }
 
     bool event_loop_t::event(event_t* e) {
-        if (e != nullptr && e->type() == event_type_enum::QUIT) {
-            quit();
-            e->accept();
-            return true;
+        if (e == nullptr) {
+            return false;
         }
-        return object_t::event(e);
+        switch (e->type()) {
+            case event_type_enum::QUIT:
+                quit_event(static_cast<quit_event_t*>(e));
+                return true;
+            default:
+                return object_t::event(e);
+        }
+    }
+
+    void event_loop_t::quit_event(quit_event_t* event) {
+        quit();
+        event->accept();
     }
 }
 

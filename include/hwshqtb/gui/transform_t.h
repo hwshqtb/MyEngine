@@ -21,15 +21,13 @@ namespace hwshqtb::gui {
     /// in the opposite order; that quirk is deliberately not copied.)
     ///
     /// @par Header-only by design
-    /// A constexpr value type, so — like geometry.h and color_t.h — it is the sanctioned exception to
-    /// "declarations in headers, bodies in .cpp": layout arithmetic must be evaluable at compile time
-    /// in every translation unit.
+    /// A constexpr value type, so its members are defined in the header: layout arithmetic must be
+    /// evaluable at compile time in every translation unit.
     ///
     /// @par Scope (H2)
     /// This is the real 2x3 affine, not a placeholder: it stores rotation and skew coefficients and
     /// composes them exactly. Only the factories the paint state needs exist (identity, translation,
-    /// uniform-per-axis scale); rotation helpers and inverted() are G1 work and are deliberately
-    /// absent.
+    /// uniform-per-axis scale); rotation helpers and inverted() are deliberately absent.
     class transform_t {
         double _m11 = 1.0;
         double _m12 = 0.0;
@@ -111,8 +109,8 @@ namespace hwshqtb::gui {
         /// @param p The integer point to map.
         /// @return The mapped point, rounded to the nearest whole pixel; an exact half is rounded
         ///         away from zero (x = 1.5 becomes 2, x = -1.5 becomes -2).
-        /// @note The rounding happens at the GUI layer's pixel boundary; sub-pixel geometry
-        ///       (point_f_t / rect_f_t) arrives with G1 and will carry its own mapping. Coordinates
+        /// @note The rounding happens at the GUI layer's pixel boundary; a sub-pixel point
+        ///       (point_f_t) has no mapping here yet. Coordinates
         ///       large enough to overflow int after rounding are not guarded against — they are pixel
         ///       positions.
         constexpr point_t map(point_t p) const noexcept {
@@ -147,12 +145,6 @@ namespace hwshqtb::gui {
         friend constexpr bool operator==(transform_t a, transform_t b) noexcept {
             return a._m11 == b._m11 && a._m12 == b._m12 && a._m21 == b._m21 && a._m22 == b._m22
                 && a._dx == b._dx && a._dy == b._dy;
-        }
-
-    private:
-        /// @brief Round to the nearest integer, halves away from zero, without <cmath> (constexpr).
-        static constexpr int round_coordinate(double value) noexcept {
-            return value >= 0.0 ? static_cast<int>(value + 0.5) : -static_cast<int>(-value + 0.5);
         }
     };
 }

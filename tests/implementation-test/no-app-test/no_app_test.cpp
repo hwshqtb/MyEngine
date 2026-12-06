@@ -9,7 +9,7 @@
 #include <thread>
 
 #include <hwshqtb/metaobject/core_application.h>
-#include <hwshqtb/metaobject/event_dispatcher.h>
+#include <hwshqtb/metaobject/event_dispatcher_t.h>
 #include <hwshqtb/metaobject/event_loop_t.h>
 #include <hwshqtb/metaobject/macros.h>
 #include <hwshqtb/metaobject/meta_type_t.h>
@@ -74,10 +74,10 @@ int main() {
     // No platform implementation is installed, so instance() answers the built-in software
     // dispatcher: its platform side pumps nothing and its wait returns at once. Posted events are
     // the only source, and a phase must still dispatch them.
-    CHECK(event_dispatcher::replacement() == nullptr);
+    CHECK(event_dispatcher_t::replacement() == nullptr);
     {
         software_probe_t probe;
-        event_dispatcher& dispatcher = event_dispatcher::instance();
+        event_dispatcher_t& dispatcher = event_dispatcher_t::instance();
         dispatcher.post_event(&probe, new event_t(event_type_enum::USER));
         CHECK(dispatcher.pending_event_count() == 1);
         CHECK(dispatcher.process_phase(process_events_type_flag::ALL_EVENTS, event_phase_t{}));
@@ -119,13 +119,13 @@ int main() {
     CHECK(queued.is_valid());
     ticker.start(10);
     for (int i = 0; i < 60 && delivered == 0; ++i) {
-        event_dispatcher::instance().process_events();
+        event_dispatcher_t::instance().process_events();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     ticker.stop();
     CHECK(delivered >= 1);
 
-    event_dispatcher::instance().stop_platform();
+    event_dispatcher_t::instance().stop_platform();
     std::printf(g_failures == 0 ? "  no-app loop: all checks passed\n"
                                 : "  no-app loop: %d check(s) failed\n",
                 g_failures);

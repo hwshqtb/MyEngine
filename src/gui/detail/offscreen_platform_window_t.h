@@ -1,7 +1,7 @@
-#ifndef HWSHQTB__GUI__DETAIL__OFFSCREEN_PLATFORM_WINDOW_H
-#define HWSHQTB__GUI__DETAIL__OFFSCREEN_PLATFORM_WINDOW_H
+#ifndef HWSHQTB__GUI__DETAIL__OFFSCREEN_PLATFORM_WINDOW_T_H
+#define HWSHQTB__GUI__DETAIL__OFFSCREEN_PLATFORM_WINDOW_T_H
 
-/// @file detail/offscreen_platform_window.h
+/// @file detail/offscreen_platform_window_t.h
 /// @brief Internal: the platform_window_t implementation with no native window behind it.
 
 #include <cstdint>
@@ -13,7 +13,7 @@
 #include "hwshqtb/gui/color_t.h"
 #include "hwshqtb/gui/geometry.h"
 #include "hwshqtb/gui/platform_window_t.h"
-#include "offscreen_surface.h"
+#include "offscreen_surface_t.h"
 
 namespace hwshqtb::gui::detail {
     /// @brief A platform window whose "native window" is an offscreen pixel buffer.
@@ -32,18 +32,18 @@ namespace hwshqtb::gui::detail {
     /// - native_id() is 0: this window belongs to no native event stream.
     ///
     /// @note Internal: created by gui::offscreen_window_t, never named by application code.
-    class offscreen_platform_window final: public ::hwshqtb::gui::platform_window_t {
+    class offscreen_platform_window_t final: public ::hwshqtb::gui::platform_window_t {
     public:
         /// @brief Allocate @p size pixels and the backing store over their renderer.
         /// @param size The client area in pixels; both sides must be positive.
         /// @throws std::invalid_argument when @p size is empty.
         /// @throws std::runtime_error when SDL refuses the surface or its software renderer.
-        explicit offscreen_platform_window(extent_t size);
+        explicit offscreen_platform_window_t(extent_t size);
 
-        ~offscreen_platform_window() override;
+        ~offscreen_platform_window_t() override;
 
-        offscreen_platform_window(const offscreen_platform_window&) = delete;
-        offscreen_platform_window& operator=(const offscreen_platform_window&) = delete;
+        offscreen_platform_window_t(const offscreen_platform_window_t&) = delete;
+        offscreen_platform_window_t& operator=(const offscreen_platform_window_t&) = delete;
 
         void show() override;
         void hide() override;
@@ -76,7 +76,7 @@ namespace hwshqtb::gui::detail {
 
     private:
         /// @brief The offscreen pixels and their software renderer (the "window target").
-        offscreen_surface _surface;
+        offscreen_surface_t _surface;
         /// @brief The persistent surface the frames paint into; wraps @c _surface's renderer.
         /// @note Declared after @c _surface so it is destroyed first: it holds a texture of that
         ///       renderer.

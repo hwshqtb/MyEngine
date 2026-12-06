@@ -1,7 +1,7 @@
-#ifndef HWSHQTB__GUI__WIN32_FONT_ENGINE_H
-#define HWSHQTB__GUI__WIN32_FONT_ENGINE_H
+#ifndef HWSHQTB__GUI__WIN32_FONT_ENGINE_T_H
+#define HWSHQTB__GUI__WIN32_FONT_ENGINE_T_H
 
-/// @file win32_font_engine.h
+/// @file win32_font_engine_t.h
 /// @brief Internal: the GDI font engine (the QWindowsFontEngine role).
 ///
 /// @par No Win32 type in this header
@@ -47,19 +47,19 @@ namespace hwshqtb::gui::detail {
     /// A character GDI cannot draw answers false from glyph_index()/glyph_bitmap(), and the layout draws
     /// the missing-glyph box. Only a face that cannot be created at all throws, and the font database
     /// then falls back to the built-in face, so text never disappears.
-    class win32_font_engine final: public font_engine_t {
+    class win32_font_engine_t final: public font_engine_t {
     public:
         /// @brief Create the engine for @p family at @p pixel_size pixels.
         /// @param family The face name; empty means the system UI face.
         /// @param pixel_size The requested pixel height; 0 means the system's size, and an absurd value
         ///        is clamped to a readable one.
         /// @throws std::runtime_error when no device context or face can be created.
-        explicit win32_font_engine(std::string_view family, int pixel_size);
+        explicit win32_font_engine_t(std::string_view family, int pixel_size);
 
-        ~win32_font_engine() override;
+        ~win32_font_engine_t() override;
 
-        win32_font_engine(const win32_font_engine&) = delete;
-        win32_font_engine& operator=(const win32_font_engine&) = delete;
+        win32_font_engine_t(const win32_font_engine_t&) = delete;
+        win32_font_engine_t& operator=(const win32_font_engine_t&) = delete;
 
         int ascent() const noexcept override;
         int descent() const noexcept override;
@@ -76,9 +76,9 @@ namespace hwshqtb::gui::detail {
 
     private:
         /// @brief The Win32 state (DC, HFONT, metrics, caches); defined in the .cpp.
-        struct impl;
+        struct impl_t;
         /// @brief The Win32 state.
-        std::unique_ptr<impl> _impl;
+        std::unique_ptr<impl_t> _impl;
     };
 }
 

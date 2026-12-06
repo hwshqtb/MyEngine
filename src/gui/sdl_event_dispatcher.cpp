@@ -12,7 +12,7 @@
 
 namespace hwshqtb::gui::detail {
     sdl_event_dispatcher_t& sdl_event_dispatcher() noexcept {
-        // Never destroyed: a dispatcher pointer may outlive every window (see event_dispatcher).
+        // Never destroyed: a dispatcher pointer may outlive every window (see event_dispatcher_t).
         static sdl_event_dispatcher_t* dispatcher = new sdl_event_dispatcher_t();
         return *dispatcher;
     }
@@ -96,13 +96,13 @@ namespace hwshqtb::gui::detail {
             throw std::runtime_error(std::string("gui_application_t: SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) failed: ")
                                      + SDL_GetError());
         }
-        metaobject::event_dispatcher::set_instance(&dispatcher);
+        metaobject::event_dispatcher_t::set_instance(&dispatcher);
     }
 
     void uninstall_sdl_event_dispatcher() noexcept {
         sdl_event_dispatcher_t& dispatcher = sdl_event_dispatcher();
-        if (metaobject::event_dispatcher::replacement() == &dispatcher) {
-            metaobject::event_dispatcher::set_instance(nullptr);
+        if (metaobject::event_dispatcher_t::replacement() == &dispatcher) {
+            metaobject::event_dispatcher_t::set_instance(nullptr);
         }
         dispatcher.stop_platform();
     }

@@ -38,29 +38,29 @@ void check(bool ok, const char* what, int line) {
 #define CHECK(cond) check((cond), #cond, __LINE__)
 
 /// A task that counts its runs and its destruction (the auto_delete proof).
-struct counting_task : runnable_t {
+struct counting_task_t : runnable_t {
     static std::atomic<int> destroyed;
 
     std::atomic<int>* runs = nullptr;
 
-    explicit counting_task(std::atomic<int>& counter):
+    explicit counting_task_t(std::atomic<int>& counter):
         runs(&counter) { }
 
     void run() override {
         ++(*runs);
     }
 
-    ~counting_task() override {
+    ~counting_task_t() override {
         ++destroyed;
     }
 };
-std::atomic<int> counting_task::destroyed{ 0 };
+std::atomic<int> counting_task_t::destroyed{ 0 };
 
 /// A task the pool must NOT delete after run().
-struct kept_task : runnable_t {
+struct kept_task_t : runnable_t {
     std::atomic<int>* runs = nullptr;
 
-    explicit kept_task(std::atomic<int>& counter):
+    explicit kept_task_t(std::atomic<int>& counter):
         runs(&counter) { }
 
     void run() override {
@@ -74,7 +74,7 @@ struct kept_task : runnable_t {
 
 /// A task that occupies its worker until released (used to force queueing). It lives on the stack,
 /// so it must opt out of auto-deletion (runnable_t's default is Qt's "delete after run").
-struct blocking_task : runnable_t {
+struct blocking_task_t : runnable_t {
     std::atomic<bool> started{ false };
     std::atomic<bool> release{ false };
 
@@ -91,7 +91,7 @@ struct blocking_task : runnable_t {
 };
 
 /// A task whose run() throws; the pool must log it and keep the worker alive.
-struct throwing_task : runnable_t {
+struct throwing_task_t : runnable_t {
     void run() override {
         throw std::runtime_error("boom");
     }
@@ -122,21 +122,21 @@ int main() {
         thread_pool_t pool;
         pool.set_max_thread_count(4);
         std::atomic<int> runs{ 0 };
-        counting_task::destroyed = 0;
+        counting_task_t::destroyed = 0;
         constexpr int count = 100;
         for (int i = 0; i < count; ++i) {
-            pool.start(new counting_task(runs));
+            pool.start(new counting_task_t(runs));
         }
         pool.wait_for_done();
         CHECK(runs.load() == count);
-        CHECK(counting_task::destroyed.load() == count);
+        CHECK(counting_task_t::destroyed.load() == count);
     }
 
     // (2) auto_delete() == false: the pool never deletes the task, it stays usable.
     {
         thread_pool_t pool;
         std::atomic<int> runs{ 0 };
-        kept_task task(runs);
+        kept_task_t task(runs);
         pool.start(&task);
         pool.wait_for_done();
         CHECK(runs.load() == 1);
@@ -154,7 +154,7 @@ int main() {
         CHECK(pool.max_thread_count() == 3);
         CHECK(pool.active_thread_count() == 0);
 
-        blocking_task blocker;
+        blocking_task_t blocker;
         pool.start(&blocker);
         CHECK(wait_until([&] { return blocker.started.load(); }));
         CHECK(pool.active_thread_count() == 1);
@@ -169,15 +169,15 @@ int main() {
     {
         thread_pool_t pool;
         pool.set_max_thread_count(1);
-        blocking_task blocker;
+        blocking_task_t blocker;
         pool.start(&blocker);
         CHECK(wait_until([&] { return blocker.started.load(); }));
 
         std::atomic<int> runs{ 0 };
-        counting_task::destroyed = 0;
-        pool.start(new counting_task(runs)); // queued: the only worker is busy
+        counting_task_t::destroyed = 0;
+        pool.start(new counting_task_t(runs)); // queued: the only worker is busy
         pool.clear();
-        CHECK(counting_task::destroyed.load() == 1);
+        CHECK(counting_task_t::destroyed.load() == 1);
         CHECK(runs.load() == 0);
 
         blocker.release = true;
@@ -188,16 +188,16 @@ int main() {
     // (5) destroying the pool without wait_for_done() still runs every queued task (drain).
     {
         std::atomic<int> runs{ 0 };
-        counting_task::destroyed = 0;
+        counting_task_t::destroyed = 0;
         auto* pool = new thread_pool_t;
         pool->set_max_thread_count(2);
         constexpr int count = 50;
         for (int i = 0; i < count; ++i) {
-            pool->start(new counting_task(runs));
+            pool->start(new counting_task_t(runs));
         }
         delete pool;
         CHECK(runs.load() == count);
-        CHECK(counting_task::destroyed.load() == count);
+        CHECK(counting_task_t::destroyed.load() == count);
     }
 
     // (6) global_instance() is a single instance.
@@ -222,13 +222,13 @@ int main() {
         {
             thread_pool_t pool;
             pool.set_max_thread_count(2);
-            pool.start(new throwing_task);
-            pool.start(new counting_task(runs));
+            pool.start(new throwing_task_t);
+            pool.start(new counting_task_t(runs));
             pool.wait_for_done();
             CHECK(runs.load() == 1);
             CHECK(critical.load() == 1);
 
-            pool.start(new counting_task(runs)); // the worker survived the exception
+            pool.start(new counting_task_t(runs)); // the worker survived the exception
             pool.wait_for_done();
             CHECK(runs.load() == 2);
         }
@@ -239,25 +239,25 @@ int main() {
     {
         thread_pool_t pool;
         pool.set_max_thread_count(1);
-        blocking_task blocker;
+        blocking_task_t blocker;
         pool.start(&blocker);
         CHECK(wait_until([&] { return blocker.started.load(); }));
 
         std::atomic<int> runs{ 0 };
-        counting_task::destroyed = 0;
-        auto* queued = new counting_task(runs);
+        counting_task_t::destroyed = 0;
+        auto* queued = new counting_task_t(runs);
         CHECK(!pool.try_start(queued)); // no idle worker: queued
 
         blocker.release = true;
         pool.wait_for_done();
         CHECK(runs.load() == 1); // the queued task still ran
-        CHECK(counting_task::destroyed.load() == 1);
+        CHECK(counting_task_t::destroyed.load() == 1);
 
-        auto* immediate = new counting_task(runs);
+        auto* immediate = new counting_task_t(runs);
         CHECK(pool.try_start(immediate)); // the worker is idle now: taken immediately
         pool.wait_for_done();
         CHECK(runs.load() == 2);
-        CHECK(counting_task::destroyed.load() == 2);
+        CHECK(counting_task_t::destroyed.load() == 2);
     }
 
     // (9) expiry: a short timeout retires idle workers; the pool respawns one on demand.
@@ -265,7 +265,7 @@ int main() {
         thread_pool_t pool;
         pool.set_expiry_timeout(200);
         std::atomic<int> runs{ 0 };
-        pool.start(new counting_task(runs));
+        pool.start(new counting_task_t(runs));
         pool.wait_for_done();
         CHECK(runs.load() == 1);
         CHECK(pool.active_thread_count() == 1);
@@ -273,7 +273,7 @@ int main() {
         pool.set_expiry_timeout(10); // now let the idle worker retire
         CHECK(wait_until([&] { return pool.active_thread_count() == 0; }));
 
-        pool.start(new counting_task(runs)); // a new worker has to be spawned
+        pool.start(new counting_task_t(runs)); // a new worker has to be spawned
         pool.wait_for_done();
         CHECK(runs.load() == 2);
     }

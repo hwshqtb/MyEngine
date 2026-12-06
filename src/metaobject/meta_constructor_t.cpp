@@ -56,7 +56,7 @@ namespace hwshqtb::metaobject {
         // this handle reads like meta_method_t::qualifier(), and it answers None structurally.
         // None is the same answer for every table the library builds: the compile-time builder only
         // ever wrote a qualifier on the method path, and the run-time builder would have needed a
-        // nonsensical text such as "class_t() const" to set one — the column no longer exists.
+        // nonsensical text such as "class_t() const" to set one — the column does not exist.
         return qualifier_flag::NONE;
     }
 

@@ -4,7 +4,7 @@
 
 #include "hwshqtb/gui/font_engine_t.h"
 #include "hwshqtb/gui/font_t.h"
-#include "hwshqtb/gui/paint_device_t.h"
+#include "hwshqtb/gui/device_t.h"
 
 #include <array>
 #include <cstddef>
@@ -39,7 +39,7 @@ namespace hwshqtb::gui::detail {
         };
     }
 
-    struct sdl_paint_engine_t::impl {
+    struct sdl_paint_engine_t::impl_t {
         /// The renderer this engine draws through; not owned (the device owns it).
         SDL_Renderer* renderer = nullptr;
         /// Whether begin() opened a pass and end() has not closed it yet.
@@ -50,7 +50,7 @@ namespace hwshqtb::gui::detail {
         std::map<std::pair<const font_engine_t*, std::uint32_t>, glyph_texture_t> glyphs;
 
         /// The cached textures wrap the renderer's texture support and must die before the renderer.
-        ~impl() {
+        ~impl_t() {
             for (auto& entry : glyphs) {
                 if (entry.second.texture != nullptr) {
                     SDL_DestroyTexture(entry.second.texture);
@@ -60,7 +60,7 @@ namespace hwshqtb::gui::detail {
     };
 
     sdl_paint_engine_t::sdl_paint_engine_t(void* renderer):
-        _impl(std::make_unique<impl>()) {
+        _impl(std::make_unique<impl_t>()) {
         _impl->renderer = static_cast<SDL_Renderer*>(renderer);
     }
 
@@ -72,7 +72,7 @@ namespace hwshqtb::gui::detail {
              | engine_feature_flag::CLIP | engine_feature_flag::BLEND;
     }
 
-    bool sdl_paint_engine_t::begin(paint_device_t& device) {
+    bool sdl_paint_engine_t::begin(device_t& device) {
         if (_impl->renderer == nullptr || device.size().isEmpty()) {
             return false;
         }
@@ -103,15 +103,15 @@ namespace hwshqtb::gui::detail {
     }
 
     void sdl_paint_engine_t::update_state(const engine_state_t& state) {
-        if (!_impl->active || _impl->renderer == nullptr) {
+        if (!_impl->active) {
             return;
         }
-        const std::uint32_t dirty = state.dirty_flags();
-        if ((dirty & engine_state_t::dirty_color) != 0) {
+        const engine_state_t::dirty_t dirty = state.dirty_flags();
+        if (dirty & engine_state_t::dirty_flag::COLOR) {
             const color_t color = state.color();
             (void)SDL_SetRenderDrawColor(_impl->renderer, color.red(), color.green(), color.blue(), color.alpha());
         }
-        if ((dirty & engine_state_t::dirty_clip) != 0) {
+        if (dirty & engine_state_t::dirty_flag::CLIP) {
             if (!state.clip_enabled()) {
                 (void)SDL_SetRenderClipRect(_impl->renderer, nullptr);
             } else {
@@ -123,7 +123,7 @@ namespace hwshqtb::gui::detail {
                 (void)SDL_SetRenderClipRect(_impl->renderer, &sdl_clip);
             }
         }
-        if ((dirty & engine_state_t::dirty_transform) != 0) {
+        if (dirty & engine_state_t::dirty_flag::TRANSFORM) {
             const transform_t transform = state.transform();
             // SDL's renderer coordinates support scaling only (no rotation/skew/translation), so the
             // linear diagonal is the part that can be honoured.
@@ -133,7 +133,7 @@ namespace hwshqtb::gui::detail {
     }
 
     void sdl_paint_engine_t::draw_rects(const rect_t* rects, int count, bool fill) {
-        if (!_impl->active || _impl->renderer == nullptr || rects == nullptr || count <= 0) {
+        if (!_impl->active || rects == nullptr || count <= 0) {
             return;
         }
         // Empty rectangles are dropped here, not handed to SDL: SDL normalises a negative extent by
@@ -232,7 +232,7 @@ namespace hwshqtb::gui::detail {
     }
 
     void sdl_paint_engine_t::draw_glyphs(const glyph_run_t& run) {
-        if (!_impl->active || _impl->renderer == nullptr || run.engine == nullptr) {
+        if (!_impl->active || run.engine == nullptr) {
             return;
         }
         // Defensive: the documented contract is parallel arrays; anything else is not drawable.
@@ -268,7 +268,7 @@ namespace hwshqtb::gui::detail {
     }
 
     void sdl_paint_engine_t::draw_image(const rect_t& destination, const image_view_t& image) {
-        if (!_impl->active || _impl->renderer == nullptr || image.pixels == nullptr || image.width <= 0
+        if (!_impl->active || image.pixels == nullptr || image.width <= 0
             || image.height <= 0 || image.pitch < image.width || destination.isEmpty()) {
             return;
         }

@@ -13,6 +13,7 @@
 
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <string_view>
@@ -22,7 +23,7 @@
 #include "hwshqtb/gui/font_engine_t.h"
 #include "hwshqtb/gui/font_t.h"
 #include "hwshqtb/gui/image_t.h"
-#include "hwshqtb/gui/paint_device_t.h"
+#include "hwshqtb/gui/device_t.h"
 #include "hwshqtb/gui/paint_engine_t.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/gui/utf8.h"
@@ -152,10 +153,35 @@ ink_bounds_t ink_bounds(const image_t& image, color_t background) {
     return bounds;
 }
 
-/// The number of ink pixels of one glyph in the font table.
+/// The seven row values of one glyph of the built-in face, packed from the mask the paint path draws:
+/// glyph_index() maps @p codepoint (an unmapped one to the missing-glyph box, index 0) and
+/// glyph_bitmap() answers its 8-bit coverage, one 5-bit value per row with bit 4 as the leftmost column.
+std::array<std::uint8_t, font_t::glyph_height()> glyph_packed_rows(const font_metrics_t& metrics, int codepoint) {
+    font_engine_t* const engine = metrics.engine();
+    std::uint32_t glyph = 0;
+    if (!engine->glyph_index(static_cast<char32_t>(codepoint), glyph)) {
+        glyph = 0;
+    }
+    std::array<std::uint8_t, font_t::glyph_height()> rows{};
+    glyph_bitmap_t bitmap{};
+    if (!engine->glyph_bitmap(glyph, bitmap)) {
+        return rows; // a glyph with no pixels draws nothing
+    }
+    for (int row = 0; row < font_t::glyph_height(); ++row) {
+        for (int column = 0; column < font_t::glyph_width(); ++column) {
+            if (bitmap.alpha[static_cast<std::ptrdiff_t>(row) * bitmap.pitch + column] != 0) {
+                rows[static_cast<std::size_t>(row)] |=
+                    static_cast<std::uint8_t>(1u << (font_t::glyph_width() - 1 - column));
+            }
+        }
+    }
+    return rows;
+}
+
+/// The number of ink pixels of one glyph in the built-in face.
 int glyph_ink_count(const font_metrics_t& metrics, int codepoint) {
     int count = 0;
-    for (const std::uint8_t row : metrics.glyph_rows(codepoint)) {
+    for (const std::uint8_t row : glyph_packed_rows(metrics, codepoint)) {
         count += std::popcount(row);
     }
     return count;
@@ -163,7 +189,7 @@ int glyph_ink_count(const font_metrics_t& metrics, int codepoint) {
 
 /// The leftmost ink column of one glyph (0..glyph_width()-1), or -1 for a blank glyph.
 int glyph_left_column(const font_metrics_t& metrics, int codepoint) {
-    const std::array<std::uint8_t, font_t::glyph_height()> rows = metrics.glyph_rows(codepoint);
+    const std::array<std::uint8_t, font_t::glyph_height()> rows = glyph_packed_rows(metrics, codepoint);
     for (int column = 0; column < font_t::glyph_width(); ++column) {
         for (int row = 0; row < font_t::glyph_height(); ++row) {
             if (((rows[static_cast<std::size_t>(row)] >> (font_t::glyph_width() - 1 - column)) & 1u) != 0) {
@@ -174,11 +200,11 @@ int glyph_left_column(const font_metrics_t& metrics, int codepoint) {
     return -1;
 }
 
-/// Whether the pixel at (@p x, @p y) matches the glyph table's ink for @p codepoint, where (@p x,
+/// Whether the pixel at (@p x, @p y) matches the glyph mask's ink for @p codepoint, where (@p x,
 /// @p y) is the cell's top-left corner.
 bool cell_matches(const image_t& image, const font_metrics_t& metrics, int codepoint, int x, int y,
                   color_t ink, color_t background) {
-    const std::array<std::uint8_t, font_t::glyph_height()> rows = metrics.glyph_rows(codepoint);
+    const std::array<std::uint8_t, font_t::glyph_height()> rows = glyph_packed_rows(metrics, codepoint);
     for (int row = 0; row < font_t::glyph_height(); ++row) {
         for (int column = 0; column < font_t::glyph_width(); ++column) {
             const bool expected_ink =
@@ -210,7 +236,7 @@ public:
         return engine_feature_t{};
     }
 
-    bool begin(paint_device_t&) override {
+    bool begin(device_t&) override {
         active = true;
         ++begins;
         return true;
@@ -255,7 +281,7 @@ public:
 };
 
 /// A paint device that hands out the recording engine (never rasterises, never touches SDL).
-class recording_device_t final: public paint_device_t {
+class recording_device_t final: public device_t {
 public:
     explicit recording_device_t(extent_t size):
         _size(size) { }
@@ -334,15 +360,15 @@ int main() {
         CHECK(metrics.text_extent("\n").height() == 16);
     }
 
-    // ---- (2) the glyph table: exact rows, the space, the replacement box, descenders ----
+    // ---- (2) the glyph masks: exact rows, the space, the replacement box, descenders ----
     {
-        const std::array<std::uint8_t, 7> space_rows = metrics.glyph_rows(' ');
+        const std::array<std::uint8_t, 7> space_rows = glyph_packed_rows(metrics, ' ');
         CHECK(space_rows[0] == 0 && space_rows[1] == 0 && space_rows[2] == 0 && space_rows[3] == 0);
         CHECK(space_rows[4] == 0 && space_rows[5] == 0 && space_rows[6] == 0);
         CHECK(glyph_ink_count(metrics, ' ') == 0);
 
         // H is the glyph the raster assertions below compare against: its exact 5x7 pattern.
-        const std::array<std::uint8_t, 7> h_rows = metrics.glyph_rows('H');
+        const std::array<std::uint8_t, 7> h_rows = glyph_packed_rows(metrics, 'H');
         const std::array<std::uint8_t, 7> expected_h{ 0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x00 };
         CHECK(h_rows == expected_h);
         CHECK(h_rows[0] == 0x11);
@@ -350,25 +376,46 @@ int main() {
         CHECK(h_rows[6] == 0x00);
         CHECK(glyph_ink_count(metrics, 'H') == 15);
 
+        // The packed rows are the engine mask painter_t::draw_text() consumes: exactly one 5x7 cell
+        // whose coverage is fully opaque or fully transparent, and whose ink count matches the rows.
+        std::uint32_t h_glyph = 0;
+        CHECK(metrics.engine()->glyph_index(U'H', h_glyph));
+        glyph_bitmap_t h_mask{};
+        CHECK(metrics.engine()->glyph_bitmap(h_glyph, h_mask));
+        CHECK(h_mask.width == font_t::glyph_width());
+        CHECK(h_mask.height == font_t::glyph_height());
+        CHECK(h_mask.pitch >= h_mask.width);
+        bool coverage_is_binary = true;
+        int mask_ink = 0;
+        for (int row = 0; row < h_mask.height; ++row) {
+            for (int column = 0; column < h_mask.width; ++column) {
+                const std::uint8_t alpha = h_mask.alpha[row * h_mask.pitch + column];
+                coverage_is_binary = coverage_is_binary && (alpha == 0 || alpha == 255);
+                mask_ink += (alpha != 0) ? 1 : 0;
+            }
+        }
+        CHECK(coverage_is_binary);
+        CHECK(mask_ink == glyph_ink_count(metrics, 'H'));
+
         // I is the second shape asserted in the raster test.
         const std::array<std::uint8_t, 7> expected_i{ 0x0E, 0x04, 0x04, 0x04, 0x04, 0x0E, 0x00 };
-        CHECK(metrics.glyph_rows('I') == expected_i);
+        CHECK(glyph_packed_rows(metrics, 'I') == expected_i);
 
-        // Out-of-coverage codepoints all map to one hollow replacement box.
-        const std::array<std::uint8_t, 7> replacement = metrics.glyph_rows(0x7F);
+        // Out-of-coverage code points all map to one hollow replacement box.
+        const std::array<std::uint8_t, 7> replacement = glyph_packed_rows(metrics, 0x7F);
         const std::array<std::uint8_t, 7> expected_replacement{ 0x1F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F };
         CHECK(replacement == expected_replacement);
-        CHECK(metrics.glyph_rows(0) == replacement);
-        CHECK(metrics.glyph_rows(31) == replacement);
-        CHECK(metrics.glyph_rows(127) == replacement);
-        CHECK(metrics.glyph_rows('\n') == replacement);
-        CHECK(metrics.glyph_rows(200) == replacement);
+        CHECK(glyph_packed_rows(metrics, 0) == replacement);
+        CHECK(glyph_packed_rows(metrics, 31) == replacement);
+        CHECK(glyph_packed_rows(metrics, 127) == replacement);
+        CHECK(glyph_packed_rows(metrics, '\n') == replacement);
+        CHECK(glyph_packed_rows(metrics, 200) == replacement);
 
         // Row 6 is the descent row: blank for H, inked by p (which is why descent() is 1).
-        CHECK(metrics.glyph_rows('H')[6] == 0);
-        CHECK(metrics.glyph_rows('p')[6] != 0);
-        CHECK(metrics.glyph_rows('g')[6] != 0);
-        CHECK(metrics.glyph_rows('j')[6] != 0);
+        CHECK(glyph_packed_rows(metrics, 'H')[6] == 0);
+        CHECK(glyph_packed_rows(metrics, 'p')[6] != 0);
+        CHECK(glyph_packed_rows(metrics, 'g')[6] != 0);
+        CHECK(glyph_packed_rows(metrics, 'j')[6] != 0);
     }
 
     // ---- (3) "hello world": ink exists, the bbox matches the logical extent, background clean ----

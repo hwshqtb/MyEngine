@@ -3,9 +3,9 @@
 
 #include "hwshqtb/ui/progress_bar_t.h"
 
-#include <algorithm>
-#include <utility>
+#include <cstdint>
 
+#include "detail/range_control.h"
 #include "hwshqtb/gui/painter_t.h"
 #include "hwshqtb/metaobject/register_object.h"
 #include "hwshqtb/ui/style_t.h"
@@ -18,16 +18,11 @@ namespace hwshqtb::ui {
         widget_t(parent) { }
 
     void progress_bar_t::set_range(int minimum, int maximum) {
-        if (maximum < minimum) {
-            std::swap(minimum, maximum);
+        if (!detail::set_range(_minimum, _maximum, _value, minimum, maximum)) {
+            return;
         }
-        _minimum = minimum;
-        _maximum = maximum;
-        if (_value < _minimum || _value > _maximum) {
-            _value = std::clamp(_value, _minimum, _maximum);
-            update(); // the filled part changed: the frame has to repaint it
-            value_changed(_value);
-        }
+        update(); // the filled part changed: the frame has to repaint it
+        value_changed(_value);
     }
 
     int progress_bar_t::minimum() const {
@@ -39,11 +34,9 @@ namespace hwshqtb::ui {
     }
 
     void progress_bar_t::set_value(int value) {
-        const int clamped = std::clamp(value, _minimum, _maximum);
-        if (clamped == _value) {
+        if (!detail::set_value(_minimum, _maximum, _value, value)) {
             return;
         }
-        _value = clamped;
         update(); // the filled part is drawn content: the frame has to repaint it
         value_changed(_value);
     }
@@ -53,10 +46,9 @@ namespace hwshqtb::ui {
     }
 
     void progress_bar_t::set_direction(orientation_enum direction) {
-        if (_direction == direction) {
+        if (!detail::set_orientation(_direction, direction)) {
             return;
         }
-        _direction = direction;
         update(); // the groove changes axis: the frame has to repaint it
     }
 
@@ -69,33 +61,19 @@ namespace hwshqtb::ui {
         const int thickness = style.pixel_metric(pixel_metric_enum::PROGRESS_GROOVE_HEIGHT)
             + 2 * style.pixel_metric(pixel_metric_enum::BORDER_WIDTH);
         const int length = style.pixel_metric(pixel_metric_enum::PROGRESS_BAR_WIDTH);
-        return _direction == orientation_enum::HORIZONTAL
-            ? ::hwshqtb::gui::extent_t{ length, thickness }
-            : ::hwshqtb::gui::extent_t{ thickness, length };
+        return detail::oriented_extent(_direction, length, thickness);
     }
 
     void progress_bar_t::paint_event(paint_event_t* event) {
         ::hwshqtb::gui::painter_t& painter = event->painter();
         const style_t& style = default_style();
         const ::hwshqtb::gui::rect_t bounds = rect();
-        const int thickness = style.pixel_metric(pixel_metric_enum::PROGRESS_GROOVE_HEIGHT);
         const int border = style.pixel_metric(pixel_metric_enum::BORDER_WIDTH);
-
-        // The groove spans the long axis and is centred on the short one, at most `thickness` thick.
-        ::hwshqtb::gui::rect_t groove;
-        if (_direction == orientation_enum::HORIZONTAL) {
-            const int height = std::min(bounds.height(), thickness);
-            groove = ::hwshqtb::gui::rect_t{ bounds.x(), bounds.y() + (bounds.height() - height) / 2,
-                                             bounds.width(), height };
-        }
-        else {
-            const int width = std::min(bounds.width(), thickness);
-            groove = ::hwshqtb::gui::rect_t{ bounds.x() + (bounds.width() - width) / 2, bounds.y(),
-                                             width, bounds.height() };
-        }
+        const ::hwshqtb::gui::rect_t groove = detail::centred_groove_rect(
+            bounds, style.pixel_metric(pixel_metric_enum::PROGRESS_GROOVE_HEIGHT), _direction);
 
         control_state_t state;
-        state.enabled = is_enabled();
+        state.enabled = enabled();
         style.draw_control(control_element_enum::PROGRESS_GROOVE, painter, groove, state);
 
         const ::hwshqtb::gui::rect_t inner{ groove.x() + border, groove.y() + border,

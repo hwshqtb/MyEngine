@@ -126,7 +126,7 @@ namespace hwshqtb::metaobject::detail {
         result->reference = state;
         result->reference_owner = std::addressof(owner);
         result->reference_property = property.name().data();
-        result->reference_type = property.type(owner);
+        result->reference_type = property.type();
 
         // The view's own change handlers fire from the property's notifier (a write through the view
         // is published by the setter's notify signal, exactly like an external write).

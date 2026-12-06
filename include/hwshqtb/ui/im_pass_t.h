@@ -28,24 +28,33 @@ namespace hwshqtb::ui {
     /// @par Its lifetime
     /// One instance is a member of a host and is REUSED: begin() opens a pass and end() closes it, so
     /// the state written between the two calls belongs to exactly one content production. What is
-    /// collected before begin() (interact() delivers while no pass is running) is the input of that
+    /// collected before begin() (the event hooks deliver while no pass is running) is the input of that
     /// upcoming pass; begin() only prepares the claim bookkeeping, it never discards it. end() consumes
     /// both the interaction batch and the visit list, and turns the visit list into the previous-pass
     /// order the Tab ring reads.
     ///
     /// The pointer snapshot is the one exception that outlives end(): it is the LAST LEVEL delivered
     /// to the host, so a later pass can settle a control without a new pointer step (see
-    /// im_host_t::settle_input()).
+    /// im_host_t::settle_pointer()).
     class HWSHQTB_UI_EXPORT im_pass_t {
     public:
-        /// @brief One collected interaction and the claim that travels with it.
-        /// @note The claim lives in the same entry as the interaction on purpose: two parallel arrays
+        /// @brief One collected input step and the claim that travels with it.
+        /// @note The claim lives in the same entry as the payload on purpose: two parallel arrays
         ///       drift apart as soon as an entry is erased from the middle (the Tab step is erased
         ///       before the batch is replayed), and the drift is invisible until a control claims the
-        ///       wrong event.
+        ///       wrong step.
+        /// @note A step carries exactly ONE payload class (`device` says which): the world split the
+        ///       raw window step into pointer_t / input_t before it reached the host, so a step is
+        ///       never a mixed snapshot.
         struct step_t {
-            /// @brief The interaction exactly as interact() collected it (host-local coordinates).
-            ::hwshqtb::gui::interaction_t input{};
+            /// @brief The pointer payload exactly as the host collected it (host-local coordinates).
+            /// @note Valid when @c device is true.
+            ::hwshqtb::gui::pointer_t pointer{};
+            /// @brief The plane-less payload exactly as the host collected it.
+            /// @note Valid when @c device is false.
+            ::hwshqtb::gui::input_t input{};
+            /// @brief Which payload this step carries: true for pointer_t, false for input_t.
+            bool device = false;
             /// @brief Whether a control already claimed this step this pass.
             bool claimed = false;
         };
@@ -88,9 +97,13 @@ namespace hwshqtb::ui {
         /// @brief Whether begin() has run without the matching end().
         bool active() const noexcept;
 
-        /// @brief Append one interaction to the batch.
-        /// @param in The step, in host-local coordinates.
-        void push(const ::hwshqtb::gui::interaction_t& in);
+        /// @brief Append one device-plane pointer step to the batch.
+        /// @param pointer The pointer payload, in host-local coordinates.
+        void push_pointer(const ::hwshqtb::gui::pointer_t& pointer);
+
+        /// @brief Append one plane-less input step to the batch.
+        /// @param input The key/text/wheel payload.
+        void push_input(const ::hwshqtb::gui::input_t& input);
 
         /// @brief The number of collected steps.
         std::size_t input_count() const noexcept;
@@ -110,16 +123,18 @@ namespace hwshqtb::ui {
         /// @note The claims go with the entries; there is nothing else to reset.
         void clear_input() noexcept;
 
-        /// @brief Record the pointer LEVEL of a delivered mouse step.
-        /// @param in The step; only mouse, mouse_down and modifiers are read.
-        /// @note A key step must not call this: its mouse fields are context, and advancing the
-        ///       snapshot with a key would move the last pointer position for no event.
-        void record_pointer(const ::hwshqtb::gui::interaction_t& in) noexcept;
+        /// @brief Record the pointer LEVEL of a delivered device step.
+        /// @param pointer The step's payload; only its position, its held-button level and its
+        ///        modifier level are kept.
+        /// @note A plane-less step (key/text/wheel) must not call this: it has no position of its
+        ///       own, and advancing the snapshot with it would move the last pointer position for no
+        ///       event.
+        void record_pointer(const ::hwshqtb::gui::pointer_t& pointer) noexcept;
 
         /// @brief The last pointer position delivered to the host (host-local).
         ::hwshqtb::gui::point_t last_mouse() const noexcept;
-        /// @brief The last mouse-button LEVEL delivered to the host.
-        bool last_mouse_down() const noexcept;
+        /// @brief The last held-button LEVEL delivered to the host.
+        ::hwshqtb::gui::mouse_button_t last_buttons() const noexcept;
         /// @brief The last modifier mask delivered to the host.
         std::uint32_t last_modifiers() const noexcept;
 
@@ -155,8 +170,8 @@ namespace hwshqtb::ui {
         std::vector<step_t> _input;
         /// @brief The last pointer position delivered to the host (host-local).
         ::hwshqtb::gui::point_t _last_mouse{};
-        /// @brief The last mouse-button level delivered to the host.
-        bool _last_mouse_down = false;
+        /// @brief The last held-button level delivered to the host.
+        ::hwshqtb::gui::mouse_button_t _last_buttons{};
         /// @brief The last modifier mask delivered to the host.
         std::uint32_t _last_modifiers = 0;
 

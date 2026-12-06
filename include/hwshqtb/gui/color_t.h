@@ -17,8 +17,8 @@ namespace hwshqtb::gui {
     /// 0xFF0000FF. to_argb() / from_argb() are the only conversion points.
     ///
     /// @par Header-only by design
-    /// color_t is a constexpr value type, so like geometry.h it is the one sanctioned exception to
-    /// the project rule "declarations in headers, bodies in .cpp".
+    /// color_t is a constexpr value type, so its members are defined in this header: the value must
+    /// be usable in constant expressions.
     ///
     /// @par Named colours
     /// Every named colour is a static factory named `<name>_color`, the convention for a class's

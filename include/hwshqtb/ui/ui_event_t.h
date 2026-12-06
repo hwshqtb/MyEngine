@@ -4,9 +4,6 @@
 /// @file ui_event_t.h
 /// @brief The ui layer's state-change events: real event_t subclasses dispatched synchronously.
 
-#include <cstdint>
-#include <utility>
-
 #include "hwshqtb/gui/geometry.h"
 #include "hwshqtb/gui/interaction_t.h"
 #include "hwshqtb/gui/region_t.h"
@@ -19,6 +16,8 @@ namespace hwshqtb::gui {
 }
 
 namespace hwshqtb::ui {
+    class item_t;
+
     /// @brief Common base of the ui layer's state events.
     ///
     /// A ui event reports ONE state change of an item. It is constructed on the caller's stack,
@@ -59,18 +58,17 @@ namespace hwshqtb::ui {
     /// It is gui::paint_event_t: ONE type for both layers. The payload (a painter and a region) belongs
     /// to the gui layer and the ui layer REUSES it, translating the painter into the item before the
     /// pass — a host that composes a window and paints items must not have to disambiguate two
-    /// identically purposed types. The event type code is UI_PAINT, refined from the window-level
-    /// event_t the window receives.
+    /// identically purposed types. The type code stays event_type_enum::PAINT (there is no UI_PAINT).
     using paint_event_t = ::hwshqtb::gui::paint_event_t;
 
-    /// @brief An item's hover state changed.
-    class hover_event_t final: public ui_event_t {
+    /// @brief A widget's hover presentation state changed.
+    class hovered_event_t final: public ui_event_t {
     public:
         /// @brief Construct for the new hover state.
         /// @param hovered The state the item now holds.
         /// @note noexcept.
-        explicit hover_event_t(bool hovered) noexcept:
-            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_HOVER),
+        explicit hovered_event_t(bool hovered) noexcept:
+            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_HOVERED),
             _hovered(hovered) { }
 
         /// @brief The new hover state.
@@ -84,47 +82,16 @@ namespace hwshqtb::ui {
         bool _hovered = false;
     };
 
-    /// @brief One mouse button edge was recorded on an item.
-    class press_event_t final: public ui_event_t {
-    public:
-        /// @brief Construct for the button edge.
-        /// @param button The button whose state changed.
-        /// @param pressed true for a press, false for a release.
-        /// @note noexcept.
-        press_event_t(::hwshqtb::gui::mouse_button_enum button, bool pressed) noexcept:
-            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_PRESS),
-            _button(button),
-            _pressed(pressed) { }
-
-        /// @brief The button whose state changed.
-        /// @note noexcept.
-        ::hwshqtb::gui::mouse_button_enum button() const noexcept {
-            return _button;
-        }
-
-        /// @brief The new state of that button.
-        /// @note noexcept.
-        bool pressed() const noexcept {
-            return _pressed;
-        }
-
-    private:
-        /// @brief The button whose state changed.
-        ::hwshqtb::gui::mouse_button_enum _button = ::hwshqtb::gui::mouse_button_enum::LEFT;
-        /// @brief The new state of that button.
-        bool _pressed = false;
-    };
-
     /// @brief An item rectangle changed.
-    class geometry_change_event_t final: public ui_event_t {
+    class geometry_event_t final: public ui_event_t {
     public:
         /// @brief Construct for the old and the new rectangle.
         /// @param old_geometry The rectangle the item held before the change.
         /// @param new_geometry The rectangle the item holds now.
         /// @note noexcept.
-        geometry_change_event_t(::hwshqtb::gui::rect_t old_geometry,
-                                ::hwshqtb::gui::rect_t new_geometry) noexcept:
-            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_GEOMETRY_CHANGE),
+        geometry_event_t(::hwshqtb::gui::rect_t old_geometry,
+                         ::hwshqtb::gui::rect_t new_geometry) noexcept:
+            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_GEOMETRY),
             _old_geometry(old_geometry),
             _new_geometry(new_geometry) { }
 
@@ -148,13 +115,13 @@ namespace hwshqtb::ui {
     };
 
     /// @brief An item gained or lost the keyboard focus.
-    class focus_change_event_t final: public ui_event_t {
+    class focused_event_t final: public ui_event_t {
     public:
         /// @brief Construct for the new focus state.
         /// @param has_focus Whether the item now holds the focus.
         /// @note noexcept.
-        explicit focus_change_event_t(bool has_focus) noexcept:
-            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_FOCUS_CHANGE),
+        explicit focused_event_t(bool has_focus) noexcept:
+            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_FOCUSED),
             _has_focus(has_focus) { }
 
         /// @brief Whether the item now holds the focus.
@@ -168,32 +135,14 @@ namespace hwshqtb::ui {
         bool _has_focus = false;
     };
 
-    /// @brief An item's minimum/maximum size constraint changed.
-    class size_constraint_change_event_t final: public ui_event_t {
-    public:
-        /// @brief Construct the event.
-        /// @note noexcept.
-        size_constraint_change_event_t() noexcept:
-            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_SIZE_CONSTRAINT_CHANGE) { }
-    };
-
-    /// @brief An item view's content extent or decoration changed.
-    class content_change_event_t final: public ui_event_t {
-    public:
-        /// @brief Construct the event.
-        /// @note noexcept.
-        content_change_event_t() noexcept:
-            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_CONTENT_CHANGE) { }
-    };
-
     /// @brief An item's visibility flag changed.
-    class visible_change_event_t final: public ui_event_t {
+    class visible_event_t final: public ui_event_t {
     public:
         /// @brief Construct for the new visibility.
         /// @param visible The state the item now holds.
         /// @note noexcept.
-        explicit visible_change_event_t(bool visible) noexcept:
-            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_VISIBLE_CHANGE),
+        explicit visible_event_t(bool visible) noexcept:
+            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_VISIBLE),
             _visible(visible) { }
 
         /// @brief The new visibility.
@@ -267,13 +216,13 @@ namespace hwshqtb::ui {
     };
 
     /// @brief An item's enabled flag changed.
-    class enabled_change_event_t final: public ui_event_t {
+    class enabled_event_t final: public ui_event_t {
     public:
         /// @brief Construct for the new enabled state.
         /// @param enabled The state the item now holds.
         /// @note noexcept.
-        explicit enabled_change_event_t(bool enabled) noexcept:
-            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_ENABLED_CHANGE),
+        explicit enabled_event_t(bool enabled) noexcept:
+            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_ENABLED),
             _enabled(enabled) { }
 
         /// @brief The new enabled state.
@@ -288,14 +237,14 @@ namespace hwshqtb::ui {
     };
 
     /// @brief The content of rows @p first..@p last of a row view changed.
-    class data_change_event_t final: public ui_event_t {
+    class data_event_t final: public ui_event_t {
     public:
         /// @brief Construct for the row range.
         /// @param first The first changed row (inclusive).
         /// @param last The last changed row (inclusive).
         /// @note noexcept.
-        data_change_event_t(int first, int last) noexcept:
-            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_DATA_CHANGE),
+        data_event_t(int first, int last) noexcept:
+            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_DATA),
             _first(first),
             _last(last) { }
 
@@ -319,12 +268,12 @@ namespace hwshqtb::ui {
     };
 
     /// @brief The visible row list of a row view was restructured (rows inserted or removed).
-    class rows_change_event_t final: public ui_event_t {
+    class rows_event_t final: public ui_event_t {
     public:
         /// @brief Construct the event.
         /// @note noexcept.
-        rows_change_event_t() noexcept:
-            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_ROWS_CHANGE) { }
+        rows_event_t() noexcept:
+            ui_event_t(::hwshqtb::metaobject::event_type_enum::UI_ROWS) { }
     };
 }
 
